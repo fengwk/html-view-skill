@@ -17,17 +17,23 @@
 | Kubernetes 控制平面与节点架构 | [中文](examples/zh-CN/k8s-control-plane.md) · [English](examples/en/k8s-control-plane.md) | 正文与目录：[中文](previews/zh-CN/doc-reading.png) · [English](previews/en/doc-reading.png)<br>分层架构：[中文](previews/zh-CN/doc-architecture.png) · [English](previews/en/doc-architecture.png) |
 | Kubernetes 仓库 2026 年 10 月工程月报 | 报表声明、叙述和 CSV：[中文](examples/zh-CN/k8s-monthly-report/) · [English](examples/en/k8s-monthly-report/) | [中文](previews/zh-CN/data-periodic.png) · [English](previews/en/data-periodic.png) |
 | Kubernetes 仓库 · 2026 年 10 月看板 | 同一数据包，`layout: dashboard`：[中文](examples/zh-CN/k8s-engineering/) · [English](examples/en/k8s-engineering/) | 桌面首屏：[中文](previews/zh-CN/dashboard-hero.png) · [English](previews/en/dashboard-hero.png)<br>手机首屏：[中文](previews/zh-CN/dashboard-mobile.png) · [English](previews/en/dashboard-mobile.png) |
-| 发布审批原型 | [中文](examples/zh-CN/release-approval.html) · [English](examples/en/release-approval.html) | 桌面列表：[中文](previews/zh-CN/ui-desktop-overview.png) · [English](previews/en/ui-desktop-overview.png)<br>手机校验失败：[中文](previews/zh-CN/ui-mobile-invalid.png) · [English](previews/en/ui-mobile-invalid.png) |
+| 发布审批原型 | [中文](examples/zh-CN/release-approval.html) · [English](examples/en/release-approval.html) | 桌面详情：[中文](previews/zh-CN/ui-desktop-overview.png) · [English](previews/en/ui-desktop-overview.png)<br>手机校验失败：[中文](previews/zh-CN/ui-mobile-invalid.png) · [English](previews/en/ui-mobile-invalid.png) |
 
 在仓库根目录用 CLI 从这些源构建 HTML，例如：
 
 ```sh
-node skills/html-view/scripts/htmlview doc build docs/showcase/examples/zh-CN/k8s-control-plane.md --type tech-spec --theme terminal --out k8s-control-plane.html
-node skills/html-view/scripts/htmlview data build docs/showcase/examples/zh-CN/k8s-monthly-report/report.json --theme terminal --out k8s-monthly-report.html
-node skills/html-view/scripts/htmlview data build docs/showcase/examples/zh-CN/k8s-engineering/report.json --theme terminal --out k8s-dashboard.html
+node skills/html-view/scripts/htmlview doc build docs/showcase/examples/zh-CN/k8s-control-plane.md --type tech-spec --theme claude --out k8s-control-plane.html
+node skills/html-view/scripts/htmlview data build docs/showcase/examples/zh-CN/k8s-monthly-report/report.json --theme claude --out k8s-monthly-report.html
+node skills/html-view/scripts/htmlview data build docs/showcase/examples/zh-CN/k8s-engineering/report.json --theme claude --out k8s-dashboard.html
 ```
 
-原型可直接打开 HTML，或先 `htmlview ui new` 再把内容写进 `<!-- htmlview:content -->` 与 `<!-- /htmlview:content -->` 之间，改完运行 `htmlview style`。精选结构图和数据图的静帧在 [previews/gallery/](previews/gallery/)。
+原型可直接打开 HTML，或先 `htmlview ui new` 再把内容写进 `<!-- htmlview:content -->` 与 `<!-- /htmlview:content -->` 之间。本样张的浅色 Claude 色系用：
+
+```sh
+node skills/html-view/scripts/htmlview style docs/showcase/examples/zh-CN/release-approval.html --brand '#a84624' --scheme light --radius 10
+```
+
+精选结构图和数据图的静帧在 [previews/gallery/](previews/gallery/)。
 
 仓库里仍保留一套较早的合成样例（通知平台、拾光咖啡、留存观察台），供回归和 `render-examples.mjs` 使用：
 

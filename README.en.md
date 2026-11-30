@@ -141,7 +141,7 @@ Use `htmlview style report.html --theme obsidian` to switch to a built-in theme,
 
 ## What you get
 
-The three complete product shots below were rendered by the current skill in the default Terminal theme. Prototype colors come from `--brand` and `--scheme`, not from the document themes.
+The three complete product shots below were rendered by the current skill in the Claude theme. Prototype colors come from `--brand` and `--scheme`, not from the document themes.
 
 | Output | What you can do with the file |
 |---|---|
@@ -152,14 +152,14 @@ The three complete product shots below were rendered by the current skill in the
 
 **Reading document · Kubernetes control plane and node architecture**
 
-<p align="center"><a href="docs/showcase/previews/en/doc-reading.png"><img src="docs/showcase/previews/en/doc-reading.png" alt="Control-plane reading document in the default Terminal theme: table of contents on the left, scope table in the body" width="920"></a></p>
+<p align="center"><a href="docs/showcase/previews/en/doc-reading.png"><img src="docs/showcase/previews/en/doc-reading.png" alt="Control-plane reading document in the Claude theme: table of contents on the left, scope table in the body" width="920"></a></p>
 
-<p align="center"><a href="docs/showcase/previews/en/doc-architecture.png"><img src="docs/showcase/previews/en/doc-architecture.png" alt="Component layer diagram from the same Terminal-theme document: control plane and worker node" width="780"></a></p>
+<p align="center"><a href="docs/showcase/previews/en/doc-architecture.png"><img src="docs/showcase/previews/en/doc-architecture.png" alt="Component layer diagram from the same Claude-theme document: control plane and worker node" width="780"></a></p>
 
 **Report and dashboard · kubernetes/kubernetes · October 2026**
 
 <table>
-<tr><td width="50%"><a href="docs/showcase/previews/en/data-periodic.png"><img src="docs/showcase/previews/en/data-periodic.png" alt="October 2026 engineering report in the Terminal theme: 1,068 commits, 4 official releases, and the commit trend from December to October" width="100%"></a></td><td width="50%"><a href="docs/showcase/previews/en/dashboard-hero.png"><img src="docs/showcase/previews/en/dashboard-hero.png" alt="Dashboard of the same data in the Terminal theme: key metrics, commit trend and official releases by month" width="100%"></a></td></tr>
+<tr><td width="50%"><a href="docs/showcase/previews/en/data-periodic.png"><img src="docs/showcase/previews/en/data-periodic.png" alt="October 2026 engineering report in the Claude theme: 1,068 commits, 4 official releases, and the commit trend from December to October" width="100%"></a></td><td width="50%"><a href="docs/showcase/previews/en/dashboard-hero.png"><img src="docs/showcase/previews/en/dashboard-hero.png" alt="Dashboard of the same data in the Claude theme: key metrics, commit trend and official releases by month" width="100%"></a></td></tr>
 </table>
 
 The monthly report and the dashboard use the same figures. The dashboard is two columns on a wide screen and one column on a phone; the phone first screen is in the [showcase folder](docs/showcase/README.en.md).
@@ -170,7 +170,7 @@ The monthly report and the dashboard use the same figures. The dashboard is two 
 <tr><td width="72%" valign="top"><a href="docs/showcase/previews/en/ui-desktop-overview.png"><img src="docs/showcase/previews/en/ui-desktop-overview.png" alt="Release-approval desktop detail: summary, gates and submit form for REL-1042" width="100%"></a></td><td width="28%" valign="top"><a href="docs/showcase/previews/en/ui-mobile-invalid.png"><img src="docs/showcase/previews/en/ui-mobile-invalid.png" alt="The same prototype at phone width after a validation failure: required fields were left empty" width="100%"></a></td></tr>
 </table>
 
-One prototype: the detail page on desktop, submit validation on a phone. The list, detail, validation-failure and success screens all click through. Colors come from `--brand` and `--scheme`.
+One prototype: the detail page on desktop, submit validation on a phone. The list, detail, validation-failure and success screens all click through. Colors come from `--brand` and `--scheme`, not from the document themes; this sample uses `--brand #a84624 --scheme light`, close to Claude.
 
 [Sample sources and how to reproduce them →](docs/showcase/README.en.md)
 

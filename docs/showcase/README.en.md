@@ -17,17 +17,23 @@ The promo video is at [previews/html-view-promo.mp4](previews/html-view-promo.mp
 | Kubernetes control plane and node architecture | [中文](examples/zh-CN/k8s-control-plane.md) · [English](examples/en/k8s-control-plane.md) | Body and table of contents: [中文](previews/zh-CN/doc-reading.png) · [English](previews/en/doc-reading.png)<br>Layer diagram: [中文](previews/zh-CN/doc-architecture.png) · [English](previews/en/doc-architecture.png) |
 | kubernetes/kubernetes October 2026 engineering report | Report package, narrative and CSV: [中文](examples/zh-CN/k8s-monthly-report/) · [English](examples/en/k8s-monthly-report/) | [中文](previews/zh-CN/data-periodic.png) · [English](previews/en/data-periodic.png) |
 | kubernetes/kubernetes · October 2026 dashboard | The same package with `layout: dashboard`: [中文](examples/zh-CN/k8s-engineering/) · [English](examples/en/k8s-engineering/) | Desktop: [中文](previews/zh-CN/dashboard-hero.png) · [English](previews/en/dashboard-hero.png)<br>Phone: [中文](previews/zh-CN/dashboard-mobile.png) · [English](previews/en/dashboard-mobile.png) |
-| Release-approval prototype | [中文](examples/zh-CN/release-approval.html) · [English](examples/en/release-approval.html) | Desktop list: [中文](previews/zh-CN/ui-desktop-overview.png) · [English](previews/en/ui-desktop-overview.png)<br>Phone validation failure: [中文](previews/zh-CN/ui-mobile-invalid.png) · [English](previews/en/ui-mobile-invalid.png) |
+| Release-approval prototype | [中文](examples/zh-CN/release-approval.html) · [English](examples/en/release-approval.html) | Desktop detail: [中文](previews/zh-CN/ui-desktop-overview.png) · [English](previews/en/ui-desktop-overview.png)<br>Phone validation failure: [中文](previews/zh-CN/ui-mobile-invalid.png) · [English](previews/en/ui-mobile-invalid.png) |
 
 Build the HTML from the repository root with the CLI, for example:
 
 ```sh
-node skills/html-view/scripts/htmlview doc build docs/showcase/examples/en/k8s-control-plane.md --type tech-spec --theme terminal --out k8s-control-plane.html
-node skills/html-view/scripts/htmlview data build docs/showcase/examples/en/k8s-monthly-report/report.json --theme terminal --out k8s-monthly-report.html
-node skills/html-view/scripts/htmlview data build docs/showcase/examples/en/k8s-engineering/report.json --theme terminal --out k8s-dashboard.html
+node skills/html-view/scripts/htmlview doc build docs/showcase/examples/en/k8s-control-plane.md --type tech-spec --theme claude --out k8s-control-plane.html
+node skills/html-view/scripts/htmlview data build docs/showcase/examples/en/k8s-monthly-report/report.json --theme claude --out k8s-monthly-report.html
+node skills/html-view/scripts/htmlview data build docs/showcase/examples/en/k8s-engineering/report.json --theme claude --out k8s-dashboard.html
 ```
 
-The prototype can be opened as HTML, or started with `htmlview ui new` and edited only between `<!-- htmlview:content -->` and `<!-- /htmlview:content -->`, then restyled with `htmlview style`. Still frames of the featured diagrams and charts are in [previews/gallery/](previews/gallery/).
+The prototype can be opened as HTML, or started with `htmlview ui new` and edited only between `<!-- htmlview:content -->` and `<!-- /htmlview:content -->`. This sample’s light Claude-like colors come from:
+
+```sh
+node skills/html-view/scripts/htmlview style docs/showcase/examples/en/release-approval.html --brand '#a84624' --scheme light --radius 10
+```
+
+Still frames of the featured diagrams and charts are in [previews/gallery/](previews/gallery/).
 
 The repository still keeps an earlier set of synthetic samples (notification platform, Shiguang Coffee, Retention Watch) for regression and `render-examples.mjs`:
 

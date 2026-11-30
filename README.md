@@ -139,7 +139,7 @@ npx skills add fengwk/html-view-skill --list
 
 ## 交付样张
 
-下面三组完整样张都由当前技能渲染，并使用默认的 Terminal 主题。界面稿的配色由 `--brand` 和 `--scheme` 控制，不走文档主题。
+下面三组完整样张都由当前技能渲染，并使用 Claude 主题。界面稿的配色由 `--brand` 和 `--scheme` 控制，不走文档主题。
 
 | 产物 | 打开文件后，你能做什么 |
 |---|---|
@@ -150,14 +150,14 @@ npx skills add fengwk/html-view-skill --list
 
 **阅读文档 · Kubernetes 控制平面与节点架构**
 
-<p align="center"><a href="docs/showcase/previews/zh-CN/doc-reading.png"><img src="docs/showcase/previews/zh-CN/doc-reading.png" alt="默认 Terminal 主题的控制平面阅读文档：左侧目录，正文中的范围表和章节" width="920"></a></p>
+<p align="center"><a href="docs/showcase/previews/zh-CN/doc-reading.png"><img src="docs/showcase/previews/zh-CN/doc-reading.png" alt="Claude 主题的控制平面阅读文档：左侧目录，正文中的范围表和章节" width="920"></a></p>
 
-<p align="center"><a href="docs/showcase/previews/zh-CN/doc-architecture.png"><img src="docs/showcase/previews/zh-CN/doc-architecture.png" alt="同一份 Terminal 主题文档中的组件分层图：控制平面与工作节点" width="780"></a></p>
+<p align="center"><a href="docs/showcase/previews/zh-CN/doc-architecture.png"><img src="docs/showcase/previews/zh-CN/doc-architecture.png" alt="同一份 Claude 主题文档中的组件分层图：控制平面与工作节点" width="780"></a></p>
 
 **数据报表与看板 · Kubernetes 仓库 · 2026 年 10 月**
 
 <table>
-<tr><td width="50%"><a href="docs/showcase/previews/zh-CN/data-periodic.png"><img src="docs/showcase/previews/zh-CN/data-periodic.png" alt="Terminal 主题的 2026 年 10 月工程月报：提交数 1068、正式发布 4 个，以及 12 月至 10 月的提交走势" width="100%"></a></td><td width="50%"><a href="docs/showcase/previews/zh-CN/dashboard-hero.png"><img src="docs/showcase/previews/zh-CN/dashboard-hero.png" alt="同一数据、同一 Terminal 主题的看板：关键指标、提交走势和按月正式发布" width="100%"></a></td></tr>
+<tr><td width="50%"><a href="docs/showcase/previews/zh-CN/data-periodic.png"><img src="docs/showcase/previews/zh-CN/data-periodic.png" alt="Claude 主题的 2026 年 10 月工程月报：提交数 1068、正式发布 4 个，以及 12 月至 10 月的提交走势" width="100%"></a></td><td width="50%"><a href="docs/showcase/previews/zh-CN/dashboard-hero.png"><img src="docs/showcase/previews/zh-CN/dashboard-hero.png" alt="同一数据、同一 Claude 主题的看板：关键指标、提交走势和按月正式发布" width="100%"></a></td></tr>
 </table>
 
 月报与看板使用同一组数字。宽屏看板是双列，手机上改为单列；手机首屏见[样张目录](docs/showcase/README.md)。
@@ -168,7 +168,7 @@ npx skills add fengwk/html-view-skill --list
 <tr><td width="72%" valign="top"><a href="docs/showcase/previews/zh-CN/ui-desktop-overview.png"><img src="docs/showcase/previews/zh-CN/ui-desktop-overview.png" alt="发布审批桌面详情：REL-1042 的摘要、门禁和提交表单" width="100%"></a></td><td width="28%" valign="top"><a href="docs/showcase/previews/zh-CN/ui-mobile-invalid.png"><img src="docs/showcase/previews/zh-CN/ui-mobile-invalid.png" alt="同一原型在手机宽度下校验失败：必填项未完成" width="100%"></a></td></tr>
 </table>
 
-同一份原型，桌面看详情，手机走提交校验。列表、详情、校验失败和提交成功都可以点通。配色由 `--brand` 和 `--scheme` 控制。
+同一份原型，桌面看详情，手机走提交校验。列表、详情、校验失败和提交成功都可以点通。配色由 `--brand` 和 `--scheme` 控制，不走文档主题；本样张使用 `--brand #a84624 --scheme light`，接近 Claude 的浅色。
 
 [样例源码与复现方式 →](docs/showcase/README.md)
 
