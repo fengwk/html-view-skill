@@ -8,7 +8,7 @@ Give your agent Markdown, pre-aggregated CSV/JSON or a product flow, and it hand
 
 [Quick start](#quick-start) · [Built-in themes](#themes) · [What you get](#showcase) · [Featured charts](#featured) · [Comments and copy](#review) · [Update and uninstall](#update-uninstall) · [Full gallery](docs/showcase/README.en.md)
 
-<p align="center"><a href="docs/showcase/previews/hero-stack-transparent@2x.png"><img src="docs/showcase/previews/hero-stack-transparent@2x.png" width="920" alt="The same kubernetes/kubernetes October 2026 dashboard stacked in the Paper, Claude, Tokyo Night and Terminal themes"></a></p>
+<p align="center"><a href="docs/showcase/previews/hero-stack-transparent@2x.png"><img src="docs/showcase/previews/hero-stack-transparent@2x.png" width="920" alt="The same kubernetes/kubernetes October 2026 dashboard stacked with Terminal and Tokyo Night at the back, Paper and Claude in front, Claude at the front"></a></p>
 
 *The same dashboard in four themes. The image is a transparent PNG, so it sits on GitHub’s dark and light backgrounds alike.*
 
@@ -56,16 +56,16 @@ The skill's own instructions are written in Chinese. Agents follow them fine, an
 
 ## Built-in themes
 
-Documents, reports and single-chart HTML files can switch themes without changing their content or data. The default theme is Terminal. The four shots below are the same kubernetes/kubernetes October 2026 dashboard in Paper, Claude, Tokyo Night and Terminal. The other themes and the full-page samples stay collapsed until you open one.
+Documents, reports and single-chart HTML files can switch themes without changing their content or data. The default theme is Claude. The four shots below are the same kubernetes/kubernetes October 2026 dashboard in Paper, Claude, Tokyo Night and Terminal. The other themes and the full-page samples stay collapsed until you open one.
 
 <table>
 <tr>
 <td align="center" valign="top" width="50%"><a href="docs/showcase/previews/en/theme-compare-paper.png"><img src="docs/showcase/previews/en/theme-compare-paper.png" alt="The same kubernetes/kubernetes October 2026 dashboard in the Paper theme" width="100%"></a><br><b>Paper</b><br><sub><code>light theme</code></sub></td>
-<td align="center" valign="top" width="50%"><a href="docs/showcase/previews/en/theme-compare-claude.png"><img src="docs/showcase/previews/en/theme-compare-claude.png" alt="The same dashboard in the Claude theme" width="100%"></a><br><b>Claude</b><br><sub><code>light theme</code></sub></td>
+<td align="center" valign="top" width="50%"><a href="docs/showcase/previews/en/theme-compare-claude.png"><img src="docs/showcase/previews/en/theme-compare-claude.png" alt="The same dashboard in the default Claude theme" width="100%"></a><br><b>Claude</b><br><sub><code>light theme · default</code></sub></td>
 </tr>
 <tr>
 <td align="center" valign="top" width="50%"><a href="docs/showcase/previews/en/theme-compare-tokyo.png"><img src="docs/showcase/previews/en/theme-compare-tokyo.png" alt="The same dashboard in the Tokyo Night theme" width="100%"></a><br><b>Tokyo Night</b><br><sub><code>dark theme</code></sub></td>
-<td align="center" valign="top" width="50%"><a href="docs/showcase/previews/en/theme-compare-terminal.png"><img src="docs/showcase/previews/en/theme-compare-terminal.png" alt="The same dashboard in the default Terminal theme" width="100%"></a><br><b>Terminal</b><br><sub><code>dark theme</code></sub></td>
+<td align="center" valign="top" width="50%"><a href="docs/showcase/previews/en/theme-compare-terminal.png"><img src="docs/showcase/previews/en/theme-compare-terminal.png" alt="The same dashboard in the Terminal theme" width="100%"></a><br><b>Terminal</b><br><sub><code>dark theme</code></sub></td>
 </tr>
 </table>
 
@@ -75,7 +75,7 @@ The same chart in all seven built-in themes:
 <table>
 <tr>
 <td align="center" valign="top" width="25%"><a href="docs/showcase/gallery/en/theme-paper.svg"><img src="docs/showcase/gallery/en/theme-paper.svg" width="360" alt="Paper"></a><br><b>Paper</b><br><sub><code>light theme</code></sub></td>
-<td align="center" valign="top" width="25%"><a href="docs/showcase/gallery/en/theme-claude.svg"><img src="docs/showcase/gallery/en/theme-claude.svg" width="360" alt="Claude"></a><br><b>Claude</b><br><sub><code>light theme</code></sub></td>
+<td align="center" valign="top" width="25%"><a href="docs/showcase/gallery/en/theme-claude.svg"><img src="docs/showcase/gallery/en/theme-claude.svg" width="360" alt="Claude (default)"></a><br><b>Claude</b><br><sub><code>light theme · default</code></sub></td>
 <td align="center" valign="top" width="25%"><a href="docs/showcase/gallery/en/theme-tokyo.svg"><img src="docs/showcase/gallery/en/theme-tokyo.svg" width="360" alt="Tokyo Night"></a><br><b>Tokyo Night</b><br><sub><code>dark theme</code></sub></td>
 <td align="center" valign="top" width="25%"><a href="docs/showcase/gallery/en/theme-terminal.svg"><img src="docs/showcase/gallery/en/theme-terminal.svg" width="360" alt="Terminal"></a><br><b>Terminal</b><br><sub><code>dark theme</code></sub></td>
 </tr>
@@ -92,7 +92,7 @@ The same chart in all seven built-in themes:
 **Full page samples**: the same document in each theme. Click a theme name to open it; one stays open at a time.
 
 <details name="theme-page">
-<summary><b>Claude</b> · light theme</summary>
+<summary><b>Claude</b> · light theme · default</summary>
 
 <a href="docs/showcase/gallery/en/theme-claude-page.png"><img src="docs/showcase/gallery/en/theme-claude-page.png" width="780" alt="The same document in the Claude theme: KPI cards, a column chart, a layered diagram and a warning note"></a>
 

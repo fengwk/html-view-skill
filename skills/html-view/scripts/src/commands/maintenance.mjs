@@ -69,7 +69,7 @@ export async function style(argv) {
   const [file] = positionals;
   if (values.list) {
     if (file || Object.keys(values).length > 1) fail('USAGE', '--list 不接受其他参数。', { next: usage });
-    const themes = listThemes().map(({ id, name, en, scheme, desc }) => ({ id, name, en, scheme, desc }));
+    const themes = listThemes().map(({ id, name, en, scheme, desc, default: isDefault }) => ({ id, name, en, scheme, desc, default: isDefault }));
     return emit({ themes });
   }
   if (!file) fail('USAGE', '缺少 HTML 文件路径。', { next: usage });

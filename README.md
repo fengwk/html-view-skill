@@ -8,7 +8,7 @@
 
 [快速开始](#quick-start) · [内置主题](#themes) · [交付样张](#showcase) · [精选图表](#featured) · [批注与复制](#review) · [更新与卸载](#update-uninstall) · [完整图库](docs/showcase/README.md)
 
-<p align="center"><a href="docs/showcase/previews/hero-stack-transparent@2x.png"><img src="docs/showcase/previews/hero-stack-transparent@2x.png" width="920" alt="同一份 Kubernetes 仓库 2026 年 10 月看板，在 Paper、Claude、Tokyo Night、Terminal 四套主题下依次叠放"></a></p>
+<p align="center"><a href="docs/showcase/previews/hero-stack-transparent@2x.png"><img src="docs/showcase/previews/hero-stack-transparent@2x.png" width="920" alt="同一份 Kubernetes 仓库 2026 年 10 月看板，后两层为 Terminal 与 Tokyo Night，前两层为 Paper 与 Claude，Claude 在最前"></a></p>
 
 *同一份看板，四套主题叠放。图为透明背景，在 GitHub 深色和浅色模式下都可以直接叠在页面上。*
 
@@ -54,16 +54,16 @@ npx skills add fengwk/html-view-skill --list
 
 ## 内置主题
 
-文档、报表和单图 HTML 都可以换主题，内容和数据不变。默认主题是 Terminal。下面先用同一份 Kubernetes 仓库 2026 年 10 月看板，对照 Paper、Claude、Tokyo Night 和 Terminal 四套样式。其他主题和整页样张默认不展开。
+文档、报表和单图 HTML 都可以换主题，内容和数据不变。默认主题是 Claude。下面先用同一份 Kubernetes 仓库 2026 年 10 月看板，对照 Paper、Claude、Tokyo Night 和 Terminal 四套样式。其他主题和整页样张默认不展开。
 
 <table>
 <tr>
 <td align="center" valign="top" width="50%"><a href="docs/showcase/previews/zh-CN/theme-compare-paper.png"><img src="docs/showcase/previews/zh-CN/theme-compare-paper.png" alt="Paper 主题下的同一份 Kubernetes 仓库 2026 年 10 月看板" width="100%"></a><br><b>Paper</b><br><sub><code>素白 · 亮色</code></sub></td>
-<td align="center" valign="top" width="50%"><a href="docs/showcase/previews/zh-CN/theme-compare-claude.png"><img src="docs/showcase/previews/zh-CN/theme-compare-claude.png" alt="Claude 主题下的同一份看板" width="100%"></a><br><b>Claude</b><br><sub><code>陶土 · 亮色</code></sub></td>
+<td align="center" valign="top" width="50%"><a href="docs/showcase/previews/zh-CN/theme-compare-claude.png"><img src="docs/showcase/previews/zh-CN/theme-compare-claude.png" alt="默认 Claude 主题下的同一份看板" width="100%"></a><br><b>Claude</b><br><sub><code>陶土 · 亮色 · 默认</code></sub></td>
 </tr>
 <tr>
 <td align="center" valign="top" width="50%"><a href="docs/showcase/previews/zh-CN/theme-compare-tokyo.png"><img src="docs/showcase/previews/zh-CN/theme-compare-tokyo.png" alt="Tokyo Night 主题下的同一份看板" width="100%"></a><br><b>Tokyo Night</b><br><sub><code>夜都 · 暗色</code></sub></td>
-<td align="center" valign="top" width="50%"><a href="docs/showcase/previews/zh-CN/theme-compare-terminal.png"><img src="docs/showcase/previews/zh-CN/theme-compare-terminal.png" alt="默认 Terminal 主题下的同一份看板" width="100%"></a><br><b>Terminal</b><br><sub><code>终端 · 暗色</code></sub></td>
+<td align="center" valign="top" width="50%"><a href="docs/showcase/previews/zh-CN/theme-compare-terminal.png"><img src="docs/showcase/previews/zh-CN/theme-compare-terminal.png" alt="Terminal 主题下的同一份看板" width="100%"></a><br><b>Terminal</b><br><sub><code>终端 · 暗色</code></sub></td>
 </tr>
 </table>
 
@@ -73,7 +73,7 @@ npx skills add fengwk/html-view-skill --list
 <table>
 <tr>
 <td align="center" valign="top" width="25%"><a href="docs/showcase/gallery/zh-CN/theme-paper.svg"><img src="docs/showcase/gallery/zh-CN/theme-paper.svg" width="360" alt="Paper"></a><br><b>Paper</b><br><sub><code>素白 · 亮色</code></sub></td>
-<td align="center" valign="top" width="25%"><a href="docs/showcase/gallery/zh-CN/theme-claude.svg"><img src="docs/showcase/gallery/zh-CN/theme-claude.svg" width="360" alt="Claude"></a><br><b>Claude</b><br><sub><code>陶土 · 亮色</code></sub></td>
+<td align="center" valign="top" width="25%"><a href="docs/showcase/gallery/zh-CN/theme-claude.svg"><img src="docs/showcase/gallery/zh-CN/theme-claude.svg" width="360" alt="Claude（默认）"></a><br><b>Claude</b><br><sub><code>陶土 · 亮色 · 默认</code></sub></td>
 <td align="center" valign="top" width="25%"><a href="docs/showcase/gallery/zh-CN/theme-tokyo.svg"><img src="docs/showcase/gallery/zh-CN/theme-tokyo.svg" width="360" alt="Tokyo Night"></a><br><b>Tokyo Night</b><br><sub><code>夜都 · 暗色</code></sub></td>
 <td align="center" valign="top" width="25%"><a href="docs/showcase/gallery/zh-CN/theme-terminal.svg"><img src="docs/showcase/gallery/zh-CN/theme-terminal.svg" width="360" alt="Terminal"></a><br><b>Terminal</b><br><sub><code>终端 · 暗色</code></sub></td>
 </tr>
@@ -90,7 +90,7 @@ npx skills add fengwk/html-view-skill --list
 **完整样张**：同一份文档在各主题下的效果。点主题名展开，一次只展开一套。
 
 <details name="theme-page">
-<summary><b>Claude</b> · 陶土 · 亮色</summary>
+<summary><b>Claude</b> · 陶土 · 亮色 · 默认</summary>
 
 <a href="docs/showcase/gallery/zh-CN/theme-claude-page.png"><img src="docs/showcase/gallery/zh-CN/theme-claude-page.png" width="780" alt="Claude 主题下的同一份样张：指标卡、柱图、分层图和提示条"></a>
 
