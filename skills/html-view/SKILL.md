@@ -79,7 +79,8 @@ Markdown 用 `kchart`、`mermaid`、`layers`、`blocks`、`swimlane` 围栏；�
 | 界面稿骨架 | `htmlview ui new prototype.html --title '申请处理' --device mobile --screens '列表,详情'` |
 | 静审、比较内容 | `htmlview audit file.html`；`htmlview diff old.html new.html` |
 | 为文档或界面稿重新装入图模块 | `htmlview style file.html`（保留现有主题与内容） |
-| 显示检查、截图、导出 | `htmlview check file.html`；`htmlview shot file.html --select 'figure'`；`htmlview export file.html --format pdf`；整页长图 `htmlview export file.html --format png` |
+| 显示检查与自查截图 | `htmlview check file.html`；`htmlview shot file.html [--select 'figure']`（1×，仅用于自查，不作交付图） |
+| 导出 PDF 或高清 PNG | `htmlview export file.html --format pdf`；整页长图 `htmlview export file.html --format png`；交付单图加 `--select 'figure'`（2×/3×） |
 | 读取正文、内嵌本地资源 | `htmlview read file.html [--outline 或 --section id]`；`htmlview embed file.html` |
 | 独立图、字段约束、主题色、手写图量字 | `htmlview viz render spec.json --out chart.svg`；`htmlview viz schema bar`；`htmlview viz palette`；`htmlview viz measure '订单服务' --size 13` |
 
@@ -91,4 +92,4 @@ Markdown 用 `kchart`、`mermaid`、`layers`、`blocks`、`swimlane` 围栏；�
 
 1. 新建或修改产物后运行 `audit`。缺少图模块时运行 `style` 重组，再审计；报表有证据不一致时回数据包修正。
 2. 对会改变显示的改动运行 `check`，再 `shot` 打开实际截图。看标题层次、文字归属、留白和手机首屏；宽图打开完整 SVG 检查。带交互的原型实际点过关键路径。
-3. 交付 PDF 时打开实际 PDF，确认图题和图身同页、边缘完整。遇到打印提示，换合适的纸型或调整布局，保留可读字号；无法完整打印则说明限制。
+3. 交付 PDF 或高清 PNG（整页长图、插入外部文档的单图）时使用 `export` 而非 `shot`；交付 PDF 时打开实际 PDF，确认图题和图身同页、边缘完整。遇到打印提示，换合适的纸型或调整布局，保留可读字号；无法完整打印则说明限制。

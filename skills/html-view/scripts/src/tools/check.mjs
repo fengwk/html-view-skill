@@ -23,7 +23,7 @@ export async function run(argv) {
     failures,
     notes: result.notes,
     next: total === 0
-      ? `检查通过；需要截图时运行 htmlview shot ${JSON.stringify(file)}`
+      ? `检查通过；需要自查截图时运行 htmlview shot ${JSON.stringify(file)}`
       : `逐条按 fix 修改后重跑 htmlview check ${JSON.stringify(file)}`,
   };
   if (total > failures.length) {

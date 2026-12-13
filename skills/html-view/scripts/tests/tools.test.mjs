@@ -265,20 +265,43 @@ test('check 有失败项时输出诊断并以退出码 1 结束', { skip: browse
   assert.ok(payload.failures.some((item) => item.code === 'SMALL_TEXT'));
 });
 
-test('shot 对选中的 SVG 按 1:1 输出真实 PNG', { skip: browserSkip }, async (t) => {
+test('shot 与 export 的帮助明确区分 1× 自查与 2×/3× 高清交付', () => {
+  const shotHelp = invoke(['shot', '--help']);
+  assert.equal(shotHelp.exitCode, 0);
+  assert.match(shotHelp.stdout, /1×.*不作交付图/);
+  assert.match(shotHelp.stdout, /htmlview export --format png/);
+
+  const exportHelp = invoke(['export', '--help']);
+  assert.equal(exportHelp.exitCode, 0);
+  assert.match(exportHelp.stdout, /2×\/3× 高清 PNG/);
+  assert.match(exportHelp.stdout, /--select 'figure'/);
+});
+
+test('shot 输出 1× 尺寸元信息，export --select 输出 2× 高清 PNG', { skip: browserSkip }, async (t) => {
   const dir = tempDir(t);
   const html = join(dir, 'svg.html');
   const outputDir = join(dir, 'shots');
-  writeFileSync(html, '<!doctype html><html><body><main><svg xmlns="http://www.w3.org/2000/svg" width="320" height="100"><rect width="320" height="100" fill="#2468ac"/></svg></main></body></html>');
+  const exported = join(dir, 'fig.png');
+  writeFileSync(html, '<!doctype html><html><body style="margin:0"><main><figure style="margin:0;width:320px"><svg xmlns="http://www.w3.org/2000/svg" width="320" height="100" style="display:block"><rect width="320" height="100" fill="#2468ac"/></svg></figure></main></body></html>');
   const result = await invoke(['shot', html, '--select', 'svg', '--out', outputDir]);
   const payload = JSON.parse(result.stdout);
   assert.equal(result.exitCode, 0);
+  assert.equal(payload.scale, 1);
   assert.equal(payload.files.length, 1);
+  assert.equal(payload.files[0].width, 320);
+  assert.equal(payload.files[0].height, 100);
   const png = join(outputDir, 'select-01.png');
   assert.ok(existsSync(png));
   const buffer = readFileSync(png);
   assert.equal(buffer.toString('hex', 0, 8), '89504e470d0a1a0a');
   assert.equal(buffer.readUInt32BE(16), 320);
+
+  const hd = await invoke(['export', html, '--format', 'png', '--select', 'figure', '--out', exported]);
+  const hdPayload = JSON.parse(hd.stdout);
+  assert.equal(hd.exitCode, 0, hd.stdout);
+  assert.equal(hdPayload.files.length, 1);
+  assert.ok(hdPayload.files[0].width >= 640, `expected 2x width >= 640, got ${hdPayload.files[0].width}`);
+  assert.equal(readFileSync(exported).readUInt32BE(16), hdPayload.files[0].width);
 });
 
 // 意图：即使输出用另一个文件名指到源文件，也不能用 PDF 覆盖源 HTML。

@@ -34,10 +34,12 @@ export const HELP = `shot：给 Agent 自查的截图：首屏、每张 figure�
   截图裁剪范围不超出页面边界：贴边那一侧不额外补空白
   --section 输出 section-<id>.png，what 用标题文字；能与 --mode export 一起用
 
-输出：{"ok":true,"dir","files":[{"file","what"}]}
+输出：{"ok":true,"dir","scale":1,"files":[{"file","width","height","what"}]}
 示例：htmlview shot docs/example.html --out /tmp/shots
 退出码：0 成功；2 文件或参数错误；3 环境错误（找不到浏览器等）；4 CLI 自身缺陷。
 `;
+
+const pngSize = (buffer) => ({ width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) });
 
 const FIG_SLICE = 1500;
 const TOP_MARGIN = 16;
@@ -236,7 +238,7 @@ export async function run(argv) {
         } catch (err) {
           fail('USAGE', `无法写入 ${path}：${err.message}`, { next: '换一个 --out 目录，或给目标目录写权限' });
         }
-        files.push({ file: path, what });
+        files.push({ file: path, ...pngSize(buffer), what });
       };
       const save = async (name, clip, what) => {
         const doc = await documentSize(page);
@@ -300,7 +302,7 @@ export async function run(argv) {
     }
   });
 
-  emit({ dir, files });
+  emit({ dir, scale: 1, files });
 }
 
 /** 文件名里的 id：保留字母、数字与 _ . -，其余换成连字符。 */
