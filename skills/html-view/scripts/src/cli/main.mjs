@@ -15,7 +15,7 @@ const routes = new Map([
   ['style', ['原位更新 htmlview 产物的主题或外壳；`--list` 列出主题', `<file> ${THEME_USAGE} [--lang <lang>] [界面稿设计参数] | --list`]],
   ['check', ['在桌面、手机、导出和打印视口检查一个本地 HTML', `<file> [--paper ${paperChoices}]`]],
   ['shot', ['1× 自查截图（首屏、每张图或指定元素，不作交付图）', '<file> [--mode screen|export] [--select <css>]… [--section <id>]… [--out <dir>]']],
-  ['export', ['导出交付级 PDF 或 2×/3× 高清 PNG（长图或 --select 单图）', `<file> --format pdf|png [--device desktop|mobile] [--select <css>] [--paper ${paperChoices}] [--out <path>]`]],
+  ['export', ['导出交付级 PDF 或 2×/3× 高清 PNG（长图或 --select 单图）', `<file> --format pdf|png [--device desktop|mobile] [--select <css>] [--bare] [--paper ${paperChoices}] [--out <path>]`]],
   ['embed', ['将本地图片与代码文件内嵌到 HTML', '<file>']],
   ['read', ['读取本地 HTML 的 Markdown 或标题大纲', '<file> [--outline | --section <id>] [--out <file>]']],
   ['viz render', ['把图形声明渲染为独立 SVG 或 HTML', `<source> --out <file.svg|file.html> ${THEME_USAGE} [--width <px>] [--lang <lang>] [--force]`]],
@@ -39,7 +39,7 @@ function showHelp(group = null) {
     '    默认 1× 截图仅供自查排版，不作为外部交付图；需要 2×/3× 高清图请用 htmlview export --format png [--select <css>]。',
   );
   if (group === 'export') lines.push(
-    "    png 默认 desktop 2×（--device mobile 为 3×）；批量导出高清图用 --select 'figure'，宽图选 SVG 用 --select '.viz-body svg'。",
+    "    png 默认 desktop 2×（--device mobile 为 3×）；批量导出高清图用 --select 'figure'，嵌入外部文档去图题/来源加 --bare，宽图选 SVG 用 --select '.viz-body svg'。",
   );
   if (group === 'doc' || group === 'doc new') lines.push('    文档类型见 references/artifacts/doc.md；tech-spec 以 Markdown 为源，用 doc build。');
   process.stdout.write(`htmlview · 离线 HTML 文档、数据报表、界面稿与图形\n\n${lines.join('\n')}\n\n${exits}\n`);

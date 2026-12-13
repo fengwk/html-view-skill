@@ -275,6 +275,41 @@ test('shot 与 export 的帮助明确区分 1× 自查与 2×/3× 高清交付',
   assert.equal(exportHelp.exitCode, 0);
   assert.match(exportHelp.stdout, /2×\/3× 高清 PNG/);
   assert.match(exportHelp.stdout, /--select 'figure'/);
+  assert.match(exportHelp.stdout, /--bare/);
+});
+
+test('export --bare 仅允许配合 --format png --select 使用，并隐藏 figure 图题与来源元数据', { skip: browserSkip }, async (t) => {
+  const dir = tempDir(t);
+  const html = join(dir, 'fig.html');
+  const fullPng = join(dir, 'full.png');
+  const barePng = join(dir, 'bare.png');
+  const source = `<!doctype html><html><body style="margin:0"><main>
+<figure class="viz viz-figure" style="margin:0;width:400px;background:#f8f8f8">
+  <figcaption class="fig-title" style="padding:18px 20px 0;height:40px">图 1｜完整标题</figcaption>
+  <div class="fig-body viz-body" style="padding:14px 20px 18px"><svg xmlns="http://www.w3.org/2000/svg" width="360" height="120" style="display:block"><rect width="360" height="120" fill="#c20c0c"/></svg></div>
+  <div class="fig-meta" style="padding:0 20px 14px;height:24px">来源：测试台账</div>
+</figure>
+</main></body></html>`;
+  writeFileSync(html, source);
+
+  const missingSelect = invoke(['export', html, '--format', 'png', '--bare', '--out', barePng]);
+  assert.equal(missingSelect.exitCode, 2);
+  assert.equal(JSON.parse(missingSelect.stdout).error.code, 'USAGE');
+
+  const withPdf = invoke(['export', html, '--format', 'pdf', '--bare', '--out', join(dir, 'x.pdf')]);
+  assert.equal(withPdf.exitCode, 2);
+  assert.equal(JSON.parse(withPdf.stdout).error.code, 'USAGE');
+
+  const fullRes = invoke(['export', html, '--format', 'png', '--select', 'figure', '--out', fullPng]);
+  assert.equal(fullRes.exitCode, 0, fullRes.stdout);
+  const bareRes = invoke(['export', html, '--format', 'png', '--select', 'figure', '--bare', '--out', barePng]);
+  assert.equal(bareRes.exitCode, 0, bareRes.stdout);
+
+  const [fullFile] = JSON.parse(fullRes.stdout).files;
+  const [bareFile] = JSON.parse(bareRes.stdout).files;
+  assert.equal(bareFile.width, fullFile.width);
+  assert.ok(bareFile.height < fullFile.height - 80, `expected bare height (${bareFile.height}) << full height (${fullFile.height})`);
+  assert.equal(readFileSync(html, 'utf8'), source);
 });
 
 test('shot 输出 1× 尺寸元信息，export --select 输出 2× 高清 PNG', { skip: browserSkip }, async (t) => {

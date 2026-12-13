@@ -80,7 +80,7 @@ Markdown 用 `kchart`、`mermaid`、`layers`、`blocks`、`swimlane` 围栏；�
 | 静审、比较内容 | `htmlview audit file.html`；`htmlview diff old.html new.html` |
 | 为文档或界面稿重新装入图模块 | `htmlview style file.html`（保留现有主题与内容） |
 | 显示检查与自查截图 | `htmlview check file.html`；`htmlview shot file.html [--select 'figure']`（1×，仅用于自查，不作交付图） |
-| 导出 PDF 或高清 PNG | `htmlview export file.html --format pdf`；整页长图 `htmlview export file.html --format png`；交付单图加 `--select 'figure'`（2×/3×） |
+| 导出 PDF 或高清 PNG | `htmlview export file.html --format pdf`；整页长图 `htmlview export file.html --format png`；交付单图加 `--select 'figure'`（2×/3×），嵌入外部文档去内置图题与来源加 `--bare` |
 | 读取正文、内嵌本地资源 | `htmlview read file.html [--outline 或 --section id]`；`htmlview embed file.html` |
 | 独立图、字段约束、主题色、手写图量字 | `htmlview viz render spec.json --out chart.svg`；`htmlview viz schema bar`；`htmlview viz palette`；`htmlview viz measure '订单服务' --size 13` |
 

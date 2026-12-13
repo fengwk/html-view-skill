@@ -6,7 +6,7 @@
 |---|---|
 | 检查本地页面 | `htmlview check report.html` 检查桌面、手机、导出和打印；看 `failures` 的位置、细节和修法 |
 | 自查截图（1×） | `htmlview shot report.html --out shots` 生成桌面和手机首屏及每张图的 1× 截图，供自查排版，不作为外部交付图；`--select 'figure'` 只截指定元素，`--section id` 按页面锚点截，`--mode export` 截静态展开状态 |
-| 交付单图与宽图（2×） | `htmlview export report.html --format png --select 'figure' --out fig.png` 导出 2× 高清图（用于文档、演示或直接交付）；宽图用 `--select '.viz-body svg'` 选 SVG 本身，避免只截滚动容器可见部分；多个命中会生成编号文件 |
+| 交付单图与宽图（2×） | `htmlview export report.html --format png --select 'figure' --out fig.png` 导出 2× 高清图（用于文档、演示或直接交付）；嵌入外部文档且标题由正文承接时追加 `--bare` 隐藏 `figcaption` 图题与来源角标；宽图用 `--select '.viz-body svg'` 选 SVG 本身，避免只截滚动容器可见部分；多个命中会生成编号文件 |
 | 打印 | `htmlview export report.html --format pdf --out report.pdf` |
 | 交付整页长图（2×/3×） | `htmlview export report.html --format png --out page.png` 生成从页首到页尾的 2× 高清长图；加 `--device mobile` 按手机宽度导出 3× 长图 |
 | 阅读正文 | `htmlview read report.html --outline` 找标题和锚点；`htmlview read report.html --section method --out method.md` 抽取一节；不写 `--out` 时读取 JSON 内容 |

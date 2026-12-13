@@ -10,7 +10,7 @@ import { isPrintPaper, paperChoices } from '../shared/page-metrics.mjs';
 import { preparePrintPage, printClips } from '../shared/render-audit.mjs';
 import { screenshotSvg } from './svg-capture.mjs';
 
-const USAGE = `htmlview export <file> --format pdf|png [--device desktop|mobile] [--select <css>] [--paper ${paperChoices}] [--out <path>]`;
+const USAGE = `htmlview export <file> --format pdf|png [--device desktop|mobile] [--select <css>] [--bare] [--paper ${paperChoices}] [--out <path>]`;
 
 export const HELP = `export：给用户的成品：PDF、PNG 长图或单个元素图
 
@@ -26,6 +26,7 @@ export const HELP = `export：给用户的成品：PDF、PNG 长图或单个元�
   --device mobile    png 移动设备：390 宽、3x；宽表可缩窄，SVG 保持原尺寸
   --paper            只用于 PDF，覆盖 @page 的纸型并使用 15mm 页边距
   --select <css>     每个匹配元素单独导出（desktop、2x，四周各留 16px，页面贴边时以页面背景补齐），只用于 png；选择 SVG 本身可截完整图
+  --bare             只用于 png 且配合 --select：隐藏 figure 内的 figcaption 图题与来源/注释，导出无内置标题的纯图（适合嵌入外部文档或演示稿）
   --out <path>       输出文件；多张时为 <去扩展名>-<n>.png
 
 说明：
@@ -249,8 +250,24 @@ async function exportSelection(page, file, selector, target) {
   return files;
 }
 
+const BARE_CSS = [
+  'figure > figcaption, figure > .fig-meta, figure > .fig-head, figure > .fig-foot { display: none !important; }',
+  'figure > .fig-body, figure > .viz-body { padding-top: 20px !important; padding-bottom: 18px !important; }',
+].join('\n');
+
+async function applyBareStyle(page) {
+  await page.evaluate(`(() => {
+    const style = document.createElement('style');
+    style.dataset.htmlviewBare = '1';
+    style.textContent = ${JSON.stringify(BARE_CSS)};
+    document.head.appendChild(style);
+    return 1;
+  })()`);
+  await settle(page);
+}
+
 async function exportPng(browser, file, {
-  device, select, out,
+  device, select, bare, out,
 }) {
   const page = await browser.newPage();
   try {
@@ -260,7 +277,10 @@ async function exportPng(browser, file, {
     await page.setViewport(deviceSpec);
     await page.goto(pathToFileURL(file).href);
     await prepareExport(page);
-    if (select) return await exportSelection(page, file, select, out ? resolve(out) : defaultPath(file, '.png'));
+    if (select) {
+      if (bare) await applyBareStyle(page);
+      return await exportSelection(page, file, select, out ? resolve(out) : defaultPath(file, '.png'));
+    }
     if (device === 'mobile') await page.evaluate(ZOOM);
     await settle(page);
 
@@ -296,6 +316,7 @@ export async function run(argv) {
     format: { type: 'string' },
     device: { type: 'string' },
     select: { type: 'string' },
+    bare: { type: 'boolean' },
     out: { type: 'string' },
     paper: { type: 'string' },
   }, {
@@ -313,6 +334,9 @@ export async function run(argv) {
   if (values.select != null && format === 'pdf') {
     fail('USAGE', '--select 只用于 --format png', { next: '去掉 --select，或改成 --format png' });
   }
+  if (values.bare && (format !== 'png' || values.select == null)) {
+    fail('USAGE', '--bare 只用于 --format png 且配合 --select 使用', { next: "加上 --format png --select 'figure'，或去掉 --bare" });
+  }
   if (values.paper != null && (format !== 'pdf' || !isPrintPaper(values.paper))) {
     fail('USAGE', `--paper ${paperChoices} 只用于 PDF`, { next: USAGE });
   }
@@ -322,6 +346,6 @@ export async function run(argv) {
 
   const output = await withBrowser(async (browser) => format === 'pdf'
     ? exportPdf(browser, file, values.out, values.paper)
-    : { files: await exportPng(browser, file, { device, select: values.select, out: values.out }) });
+    : { files: await exportPng(browser, file, { device, select: values.select, bare: Boolean(values.bare), out: values.out }) });
   emit(output, output.pass === false ? 1 : 0);
 }
