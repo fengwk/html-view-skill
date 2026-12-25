@@ -6,6 +6,7 @@
 
 - 必需角色：`category`、`value`；可选：`series`、`id`、`lower`、`upper`。`value` 可为字段名或字段名数组，最多 6 个度量系列；时点最多 120。
 - `variant` 可为 `counter` / `barcode`。区间 `lower`、`upper` 必须同时声明，只能用于单度量、非堆叠、无 series 的线图，且每行满足 `lower ≤ value ≤ upper`；有缺失时三值须同时为 null。支持 rule / band / note 注释。
+- 需要在页面上逐点查读时加 `"interaction": ["crosshair"]`：指针在图内任意位置都会对准最近的时点，并列出所有系列的数值。它已包含查读，不与 `inspect` 同时声明。
 
 ## 图型 `area`
 

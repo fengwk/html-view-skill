@@ -430,6 +430,7 @@ function sankey(spec, ctx) {
 		return [n.id, {
 			lines,
 			width,
+			total,
 			height: lines.length * 14,
 			totalIndex: name.length ? name.length : -1
 		}];
@@ -730,6 +731,7 @@ function sankey(spec, ctx) {
 				kind: "node",
 				node: String(n.id),
 				stage: stageMap.get(n.id),
+				value: showValues ? box.total : null,
 				related,
 				...spec[sankeyPresentation] ? { id: String(n.id) } : {}
 			}

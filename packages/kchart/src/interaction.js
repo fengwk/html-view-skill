@@ -1,22 +1,39 @@
 /* 可选阅读交互；只有调用 attach() 才访问 DOM。 */
 
 import { fieldReader } from './chart/fields.js';
+import { theme as resolveTheme } from './core/theme.js';
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
 const noop = () => {};
 const getMeta = (el, key) => el?.getAttribute?.(`data-kc-${key}`) || '';
 const all = (svg) => [svg, ...svg.querySelectorAll('*')];
 const tokenList = (el) => {
   try { const value = JSON.parse(getMeta(el, 'related') || '[]'); return Array.isArray(value) ? value.map(String) : []; } catch { return []; }
 };
-const attach = (svg, spec = {}) => {
+const isText = (el) => el?.tagName?.toLowerCase() === 'text';
+// 图形自己的颜色：分组取第一个有颜色的子图形，渐变和图案没有单一颜色，不取。
+const paintOf = (el) => {
+  for (const mark of [el, ...el.querySelectorAll('*')]) {
+    for (const name of ['fill', 'stroke']) {
+      const paint = mark.getAttribute(name);
+      if (paint && paint !== 'none' && paint !== 'transparent' && !paint.startsWith('url(')) return { color: paint, opacity: mark.getAttribute(`${name}-opacity`) };
+    }
+  }
+  return {};
+};
+const attach = (svg, spec = {}, options = {}) => {
   const actions = Array.isArray(spec.interaction) ? spec.interaction : [];
   if (!actions.length) return noop;
   if (!svg || typeof svg.addEventListener !== 'function' || !svg.ownerDocument) throw new TypeError('KChart.attach requires an SVG element');
   const doc = svg.ownerDocument, win = doc.defaultView;
-  const language = (doc.documentElement.lang || '').toLowerCase();
+  const language = String(options.lang || doc.documentElement.lang || '').toLowerCase();
   const chinese = language.startsWith('zh');
   const { format } = fieldReader(spec, language || 'zh');
-  const originalAttrs = new Map(['viewBox', 'tabindex', 'role', 'aria-label'].map((name) => [name, svg.hasAttribute(name) ? svg.getAttribute(name) : null]));
+  const look = options.theme ? resolveTheme(options.theme) : null;
+  const colors = look
+    ? { bg: look.surface, fg: look.fg1, muted: look.fg3, line: look.line2 }
+    : { bg: 'var(--viz-bg,var(--surface,Canvas))', fg: 'var(--viz-fg,CanvasText)', muted: 'var(--viz-muted,GrayText)', line: 'var(--viz-axis,GrayText)' };
+  const originalAttrs = new Map(['viewBox', 'tabindex', 'role', 'aria-label', 'aria-labelledby'].map((name) => [name, svg.hasAttribute(name) ? svg.getAttribute(name) : null]));
   const changed = new Map(), listeners = [], controls = [], resetters = [];
   const remember = (el, name) => {
     if (!changed.has(el)) changed.set(el, new Map());
@@ -42,44 +59,215 @@ const attach = (svg, spec = {}) => {
   const items = () => all(svg).filter((el) => el !== svg);
   const identity = (el) => getMeta(el, 'node') || getMeta(el, 'path') || getMeta(el, 'edge') || getMeta(el, 'record') || getMeta(el, 'series');
   const hasAncestorIdentity = (el) => { for (let parent = el.parentElement; parent && parent !== svg; parent = parent.parentElement) if (identity(parent)) return true; return false; };
-  const labelFor = (el) => getMeta(el, 'label') || el.textContent?.trim() || getMeta(el, 'record') || getMeta(el, 'node') || getMeta(el, 'path') || '';
-  let tooltip = null, readout = null, pinned = null, toolbar = null;
+  const nodeName = (id) => {
+    const node = Array.isArray(spec.data?.nodes) ? spec.data.nodes.find((item) => String(item?.id) === id) : null;
+    return node ? String(node.label ?? node.id) : '';
+  };
+  // 提示的标题：先说是哪一类、哪一格或从哪到哪，图形上没有名字时才退回自身文字和编号。
+  const headingOf = (el) => {
+    const row = getMeta(el, 'row'), column = getMeta(el, 'column'), source = getMeta(el, 'source'), target = getMeta(el, 'target');
+    if (getMeta(el, 'category')) return getMeta(el, 'category');
+    if (getMeta(el, 'label')) return getMeta(el, 'label');
+    if (row && column) return `${row} / ${column}`;
+    if (source && target) return `${nodeName(source) || source} → ${nodeName(target) || target}`;
+    return nodeName(getMeta(el, 'node')) || el.textContent?.trim() || getMeta(el, 'record') || getMeta(el, 'node') || getMeta(el, 'path') || '';
+  };
+  const fieldOf = (el) => {
+    const { chart } = spec;
+    if (chart === 'threads') return 'path.value';
+    if (chart === 'tree' || chart === 'mindmap') return 'value';
+    if (chart === 'network') return getMeta(el, 'edge') ? 'edge.value' : 'node.value';
+    if (chart === 'sankey') return 'edge.value';
+    const encoded = spec.encode?.value;
+    return Array.isArray(encoded) ? encoded.find((name) => name === getMeta(el, 'series')) || encoded[0] : encoded;
+  };
+  // 宽表的系列编号就是字段名，显示时换成字段的 label。
+  const seriesName = (el) => {
+    const series = getMeta(el, 'series');
+    return [spec.encode?.value].flat().includes(series) ? spec.fields?.[series]?.label || series : series;
+  };
+  const valueText = (el) => {
+    const raw = getMeta(el, 'value');
+    if (raw === '' || !Number.isFinite(Number(raw))) return raw;
+    const field = fieldOf(el), idField = spec.encode?.id;
+    let value = raw;
+    if (idField && field && getMeta(el, 'record')) {
+      const row = spec.data?.find?.((item) => String(item[idField]) === getMeta(el, 'record'));
+      if (row) value = row[field];
+    }
+    return field ? format(value == null ? null : Number(value), field) : raw;
+  };
+  let tooltip = null, tipOwner = null, readout = null, pinned = null, toolbar = null;
   const showReadout = (text) => {
     if (!readout) { readout = doc.createElement('div'); readout.setAttribute('role', 'status'); readout.style.cssText = 'position:fixed;right:12px;bottom:12px;z-index:2147483646;padding:8px 12px;border-radius:6px;background:var(--viz-bg,var(--surface,Canvas));color:var(--viz-fg,currentColor);border:1px solid currentColor;font:12px/1.4 sans-serif'; doc.body.append(readout); }
     readout.textContent = text;
   };
   const describe = (el) => {
-    const label = labelFor(el), raw = getMeta(el, 'value'), series = getMeta(el, 'series');
-    let value = raw;
-    if (raw !== '' && Number.isFinite(Number(raw))) {
-      const chart = spec.chart;
-      let field = chart === 'threads' ? 'path.value' : chart === 'tree' || chart === 'mindmap' ? 'value' : null;
-      if (chart === 'network') field = getMeta(el, 'edge') ? 'edge.value' : 'node.value';
-      if (chart === 'sankey') field = 'edge.value';
-      if (!field) {
-        const encoded = spec.encode?.value;
-        field = Array.isArray(encoded) ? encoded.find((name) => name === series) || encoded[0] : encoded;
-        const idField = spec.encode?.id;
-        if (idField && getMeta(el, 'record')) {
-          const row = spec.data?.find?.((item) => String(item[idField]) === getMeta(el, 'record'));
-          if (row && field) value = row[field];
-        }
-      }
-      if (field) value = format(value == null ? null : Number(value), field);
+    const heading = headingOf(el), series = seriesName(el), value = valueText(el);
+    return [heading, series !== heading ? series : '', value && `${chinese ? '值：' : 'Value: '}${value}`].filter(Boolean).join(' · ');
+  };
+  const hideTip = () => {
+    if (tipOwner) restore(tipOwner, 'aria-describedby');
+    tooltip?.remove();
+    tooltip = null; tipOwner = null;
+  };
+  // 所有图型共用一种提示：标题一行，下面每行是色块、名称和数值。
+  const drawTip = (heading, rows) => {
+    if (!tooltip) {
+      tooltip = doc.createElement('div');
+      tooltip.id = `kc-tip-${Math.random().toString(36).slice(2)}`;
+      tooltip.setAttribute('role', 'tooltip');
+      tooltip.style.cssText = `position:fixed;left:0;top:0;z-index:2147483647;box-sizing:border-box;max-width:min(360px,calc(100vw - 16px));padding:8px 12px;border-radius:6px;background:${colors.bg};color:${colors.fg};border:1px solid ${colors.line};box-shadow:0 4px 16px rgb(0 0 0 / .12);font:12px/1.6 sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;pointer-events:none`;
+      tooltip.style.fontFamily = svg.getAttribute('font-family') || 'sans-serif';
+      doc.body.append(tooltip);
     }
-    return [label, series && series !== label ? series : '', raw !== '' ? `${chinese ? '值：' : 'Value: '}${value}` : ''].filter(Boolean).join(' · ');
+    const part = (tag, css, text = '') => {
+      const el = doc.createElement(tag);
+      el.style.cssText = css;
+      el.textContent = text;
+      return el;
+    };
+    tooltip.replaceChildren(
+      ...(heading ? [part('div', rows.length ? `color:${colors.muted}` : '', heading)] : []),
+      ...rows.map(({ color, opacity, name, value }) => {
+        const row = part('div', 'display:flex;align-items:center;gap:6px');
+        const swatch = part('i', 'flex:none;width:8px;height:8px;border-radius:2px');
+        swatch.style.background = color || '';
+        swatch.style.opacity = opacity || '';
+        if (color) row.append(swatch);
+        if (name) row.append(part('span', '', name));
+        row.append(part('b', `font-weight:600;white-space:nowrap${name ? ';margin-left:auto;padding-left:16px' : ''}`, value));
+        return row;
+      }),
+    );
   };
-  const showTip = (el, event) => {
-    const text = describe(el);
-    if (!text) return;
-    if (!tooltip) { tooltip = doc.createElement('div'); tooltip.id = `kc-tip-${Math.random().toString(36).slice(2)}`; tooltip.setAttribute('role', 'tooltip'); tooltip.style.cssText = 'position:fixed;z-index:2147483647;max-width:360px;padding:8px 10px;border-radius:6px;background:var(--viz-bg,var(--surface,Canvas));color:var(--viz-fg,currentColor);border:1px solid currentColor;font:12px/1.4 sans-serif;pointer-events:none'; doc.body.append(tooltip); }
-    tooltip.textContent = text;
-    const x = event?.clientX ?? 8, y = event?.clientY ?? 8;
-    tooltip.style.left = `${Math.max(8, Math.min(x + 12, win.innerWidth - 380))}px`;
-    tooltip.style.top = `${Math.max(8, Math.min(y + 12, win.innerHeight - 80))}px`;
-    set(el, 'aria-describedby', tooltip.id);
+  // 默认放在右下方，放不下时翻到另一侧。
+  const placeTip = (x, y, below = 12) => {
+    const { offsetWidth: width, offsetHeight: height } = tooltip;
+    const right = doc.documentElement.clientWidth - 8, bottom = win.innerHeight - 8;
+    const left = x + 12 + width <= right ? x + 12 : x - 12 - width;
+    const top = y + below + height <= bottom ? y + below : y - below - height;
+    tooltip.style.left = `${Math.max(8, Math.min(left, right - width))}px`;
+    tooltip.style.top = `${Math.max(8, Math.min(top, bottom - height))}px`;
   };
-  const hideTip = (el) => { if (el) restore(el, 'aria-describedby'); tooltip?.remove(); tooltip = null; };
+  const centerOf = (el) => { const box = el.getBoundingClientRect(); return { clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 }; };
+  const showTip = (el, { clientX, clientY }) => {
+    if (tipOwner !== el) {
+      const heading = headingOf(el), value = valueText(el);
+      // 轴标签、图例这类文字已经写在图上，不再重复一遍。
+      if (!value && (!heading || heading === el.textContent?.trim())) { hideTip(); return; }
+      if (tipOwner) restore(tipOwner, 'aria-describedby');
+      const series = seriesName(el), field = fieldOf(el);
+      const name = series && series !== heading ? series : spec.fields?.[field]?.label || '';
+      drawTip(heading, value ? [{ ...(isText(el) ? {} : paintOf(el)), name, value }] : []);
+      tipOwner = el;
+      set(el, 'aria-describedby', tooltip.id);
+    }
+    placeTip(clientX, clientY);
+  };
+  // 鼠标压在文字上时，提示说的是它所标注的图形；文字没有标注对象时，说的是它下面的图形。
+  const markAt = (event) => {
+    const el = hit(event);
+    if (el && !isText(el)) return el;
+    const key = ['edge', 'path', 'record', 'node'].find((name) => getMeta(el, name));
+    const labelled = key && items().find((mark) => !isText(mark) && !['connector', 'label-plate', 'legend'].includes(getMeta(mark, 'kind'))
+      && getMeta(mark, key) === getMeta(el, key) && getMeta(mark, 'series') === getMeta(el, 'series'));
+    return labelled || (doc.elementsFromPoint?.(event.clientX, event.clientY) || [])
+      .map((target) => hit({ target })).find((target) => target && svg.contains(target) && !isText(target)) || el;
+  };
+  // 浏览器会把 SVG 的 <title> 弹成自己的提示，和上面的提示叠在一起；名称改由 aria-label 提供。
+  const nativeTitle = ['inspect', 'crosshair'].some((name) => actions.includes(name))
+    ? [...svg.querySelectorAll('title')].find((el) => el.parentNode === svg) : null;
+  if (nativeTitle) {
+    if (!svg.hasAttribute('aria-label')) svg.setAttribute('aria-label', nativeTitle.textContent);
+    svg.removeAttribute('aria-labelledby');
+    nativeTitle.remove();
+  }
+  // 折线图十字线：绘图区内任意位置都吸附到最近的时间点，竖线对准时间，横线对准离指针最近的线，
+  // 提示列出该时间所有显示中的系列。点的位置和数值都取自渲染时写在图形上的数据。
+  const attachCrosshair = () => {
+    const plot = svg.querySelectorAll('[data-kc-plot]')[0];
+    const dots = items().filter((el) => el.tagName === 'circle' && getMeta(el, 'kind') === 'record');
+    if (!plot || !dots.length) return;
+    const [left, top, width, height] = ['x', 'y', 'width', 'height'].map((name) => Number(plot.getAttribute(name)));
+    const visible = (dot) => dot.getAttribute('display') !== 'none';
+    const series = new Map(), slots = new Map();
+    for (const dot of dots) {
+      const id = getMeta(dot, 'series'), key = dot.getAttribute('cx');
+      if (!series.has(id)) series.set(id, dot);
+      if (!slots.has(key)) slots.set(key, { x: Number(key), dots: [] });
+      slots.get(key).dots.push(dot);
+    }
+    const ordered = [...slots.values()].sort((a, b) => a.x - b.x);
+    const available = () => ordered.filter((slot) => slot.dots.some(visible));
+    const shape = (tag, attrs) => {
+      const el = doc.createElementNS(SVG_NS, tag);
+      for (const [name, value] of Object.entries(attrs)) el.setAttribute(name, value);
+      return el;
+    };
+    const overlay = shape('g', { 'aria-hidden': 'true', 'pointer-events': 'none', display: 'none' });
+    const vertical = shape('line', { y1: top, y2: top + height }), horizontal = shape('line', { x1: left, x2: left + width });
+    for (const line of [vertical, horizontal]) line.style.cssText = `stroke:${colors.muted};stroke-width:1;stroke-dasharray:3 3`;
+    const marks = shape('g', {});
+    overlay.append(vertical, horizontal, marks);
+    plot.parentNode.append(overlay);
+    controls.push(overlay);
+    if (!svg.hasAttribute('tabindex')) set(svg, 'tabindex', '0');
+
+    let current = null;
+    const hide = () => { current = null; overlay.setAttribute('display', 'none'); hideTip(); };
+    const show = (slot, y, role) => {
+      const shown = slot.dots.filter(visible);
+      const distance = (dot) => Math.abs(Number(dot.getAttribute('cy')) - y);
+      const nearest = y == null ? shown[0] : shown.reduce((best, dot) => distance(dot) < distance(best) ? dot : best);
+      for (const name of ['x1', 'x2']) vertical.setAttribute(name, slot.x);
+      for (const name of ['y1', 'y2']) horizontal.setAttribute(name, nearest.getAttribute('cy'));
+      if (slot !== current) {
+        current = slot;
+        marks.replaceChildren(...shown.map((dot) => {
+          const mark = shape('circle', { cx: slot.x, cy: dot.getAttribute('cy'), r: 5, fill: dot.getAttribute('fill'), 'stroke-width': 2 });
+          mark.style.stroke = colors.bg;
+          return mark;
+        }));
+        drawTip(headingOf(shown[0]), [...series].filter(([, sample]) => visible(sample)).map(([id, sample]) => {
+          const dot = shown.find((item) => getMeta(item, 'series') === id);
+          return { color: sample.getAttribute('fill'), name: seriesName(sample), value: dot ? valueText(dot) : '—' };
+        }));
+        overlay.removeAttribute('display');
+      }
+      tooltip.setAttribute('role', role);
+      const matrix = plot.getScreenCTM(), corner = svg.createSVGPoint();
+      corner.x = slot.x; corner.y = top;
+      const anchor = corner.matrixTransform(matrix);
+      placeTip(anchor.x, anchor.y, 4);
+    };
+    const move = (event) => {
+      const point = svg.createSVGPoint();
+      point.x = event.clientX; point.y = event.clientY;
+      const { x, y } = point.matrixTransform(plot.getScreenCTM().inverse());
+      const choices = available();
+      // 下方多留出横轴标签的高度：指着某个时间也能查它。
+      if (!choices.length || y < top - 12 || y > top + height + 28) { hide(); return; }
+      show(choices.reduce((best, slot) => Math.abs(slot.x - x) < Math.abs(best.x - x) ? slot : best), y, 'tooltip');
+    };
+    listen(svg, 'pointermove', move);
+    listen(svg, 'pointerdown', move);
+    // 触屏抬手也会触发 pointerleave：点按后保留读数，点到图外再收起。
+    listen(svg, 'pointerleave', (event) => { if (event.pointerType !== 'touch') hide(); });
+    listen(doc, 'pointerdown', (event) => { if (!svg.contains(event.target)) hide(); });
+    listen(svg, 'focusout', hide);
+    listen(win, 'scroll', hide, { capture: true, passive: true });
+    listen(svg, 'keydown', (event) => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.key === 'Escape') { hide(); return; }
+      const choices = available(), last = choices.length - 1, index = choices.indexOf(current);
+      const next = { ArrowLeft: index < 0 ? last : index - 1, ArrowRight: index < 0 ? last : index + 1, Home: 0, End: last }[event.key];
+      if (next === undefined || last < 0) return;
+      stop(event);
+      show(choices[Math.max(0, Math.min(last, next))], null, 'status');
+    });
+    resetters.push(hide);
+  };
   const targetsFor = (target) => {
     const node = getMeta(target, 'node'), path = getMeta(target, 'path'), edge = getMeta(target, 'edge');
     const related = new Set(tokenList(target));
@@ -123,7 +311,7 @@ const attach = (svg, spec = {}) => {
   const togglePin = (el, event) => {
     if (pinned === el) { clear(); return; }
     pinned = el;
-    if (actions.includes('inspect')) showTip(el, event);
+    if (actions.includes('inspect')) showTip(isText(el) ? markAt(event) || el : el, event);
     if (actions.includes('focus') && identity(el)) setFocus(el);
   };
 
@@ -138,23 +326,22 @@ const attach = (svg, spec = {}) => {
     }
   }
   if (actions.includes('inspect')) {
-    listen(svg, 'pointerover', (event) => {
-      const el = hit(event);
-      if (el) showTip(el, event);
-    });
-    listen(svg, 'pointerout', (event) => {
-      const el = hit(event);
-      if (el && pinned !== el && !el.contains(event.relatedTarget)) hideTip(el);
-    });
+    const follow = (event) => {
+      if (pinned) return;
+      const el = markAt(event);
+      if (el) showTip(el, event); else hideTip();
+    };
+    listen(svg, 'pointerover', follow);
+    listen(svg, 'pointermove', follow);
+    listen(svg, 'pointerleave', () => { if (!pinned) hideTip(); });
     listen(svg, 'focusin', (event) => {
       const el = hit(event);
-      if (el) showTip(el, el.getBoundingClientRect());
+      if (el && !pinned && el.matches(':focus-visible')) showTip(el, centerOf(el));
     });
-    listen(svg, 'focusout', (event) => {
-      const el = hit(event);
-      if (el && pinned !== el) hideTip(el);
-    });
+    listen(svg, 'focusout', () => { if (!pinned) hideTip(); });
+    listen(win, 'scroll', hideTip, { capture: true, passive: true });
   }
+  if (actions.includes('crosshair')) attachCrosshair();
   if (actions.includes('focus')) {
     listen(svg, 'pointerover', (event) => {
       const el = hit(event);
@@ -179,7 +366,7 @@ const attach = (svg, spec = {}) => {
       const el = hit(event);
       if ((event.key === 'Enter' || event.key === ' ') && el) {
         stop(event);
-        togglePin(el, el.getBoundingClientRect());
+        togglePin(el, centerOf(el));
       }
     });
   }
@@ -380,13 +567,14 @@ const attach = (svg, spec = {}) => {
     listen(win, 'afterprint', () => { if (toolbar) toolbar.hidden = false; });
   }
   listen(svg, 'keydown', (e) => { if (e.key === 'Escape') clear(); });
-  listen(svg, 'click', (e) => { if (e.target === svg) clear(); });
+  listen(svg, 'click', (e) => { if (pinned && e.target === svg) clear(); });
   let cleaned = false;
   return () => {
     if (cleaned) return;
     cleaned = true;
     for (const remove of listeners.splice(0)) remove();
-    clear(); hideTip(); controls.forEach((el) => el.remove()); restoreAll();
+    clear(); controls.forEach((el) => el.remove()); restoreAll();
+    if (nativeTitle) svg.prepend(nativeTitle);
     for (const [name, value] of originalAttrs) { if (value == null) svg.removeAttribute(name); else svg.setAttribute(name, value); }
   };
 };

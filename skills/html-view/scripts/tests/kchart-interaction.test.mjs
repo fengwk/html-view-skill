@@ -19,6 +19,124 @@ test('runtime module loads without a DOM and exposes attach', () => {
   assert.equal(vm.runInContext('typeof KChart.attach', context), 'function');
 });
 
+// 在真实页面里渲染并挂上交互；fire 派发指针事件，press 派发按键，tip 读出提示的标题和各行。
+async function withChart(spec, options, run, { lang = 'zh-CN' } = {}) {
+  const { svg, diagnostics } = createRenderer({ specs: [spec] }).render(spec, { width: 640, frame: false, prefix: 'tip', ...options });
+  assert.ok(svg, JSON.stringify(diagnostics));
+  const dir = mkdtempSync(join(tmpdir(), 'kchart-tip-')), file = join(dir, 'chart.html');
+  writeFileSync(file, `<!doctype html><html lang="${lang}"><meta charset="utf-8"><style>body{margin:40px}</style>${svg}<script>${createRenderer({ specs: [spec] }).bundleSource()}
+  const svg = document.querySelector('svg'), before = svg.outerHTML;
+  const detach = KChart.attach(svg, ${JSON.stringify(spec)}, ${JSON.stringify({ lang: options?.lang, theme: options?.theme })});
+  const centerOf = (el) => { const b = el.getBoundingClientRect(); return { clientX: b.left + b.width / 2, clientY: b.top + b.height / 2 }; };
+  const fire = (type, at, target = svg, more = {}) => target.dispatchEvent(new PointerEvent(type, { bubbles: true, ...at, ...more }));
+  const press = (key) => svg.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+  const tip = () => { const el = document.querySelector('[id^="kc-tip-"]'); return el && [...el.children].map((row) => row.children.length ? [...row.children].map((part) => part.textContent).filter(Boolean).join('|') : row.textContent); };
+  </script>`, 'utf8');
+  const browser = await launchBrowser(), page = await browser.newPage();
+  try { await page.goto(pathToFileURL(file).href); await run(page); }
+  finally { await page.close(); await browser.close(); rmSync(dir, { recursive: true, force: true }); }
+}
+
+const trend = {
+  chart: 'line', title: '访问趋势', interaction: ['crosshair', 'legend'],
+  data: [{ t: '10:00', pv: 12.34, uv: 5 }, { t: '10:05', pv: 14.6, uv: null }, { t: '10:10', pv: 13, uv: 7 }],
+  encode: { category: 't', value: ['pv', 'uv'] },
+  fields: { pv: { label: '浏览', unit: '万', decimals: 1 }, uv: { label: '人数', unit: '万', decimals: 1 } },
+};
+
+test('crosshair snaps to the nearest time, lists every visible series and works from the keyboard', async () => {
+  await withChart(trend, { frame: true }, async (page) => {
+    const hover = await page.json(`(() => {
+      const dots = [...svg.querySelectorAll('circle[data-kc-kind=record]')], box = svg.querySelector('[data-kc-plot]').getBoundingClientRect();
+      const uv = dots.find((dot) => dot.dataset.kcSeries === 'uv' && dot.dataset.kcLabel === '10:00').getBoundingClientRect();
+      const [vertical, horizontal] = svg.querySelectorAll('g[aria-hidden] > line');
+      const mid = (b) => [b.left + b.width / 2, b.top + b.height / 2];
+      fire('pointermove', { clientX: box.left + box.width * .2, clientY: mid(uv)[1] + 3 });
+      const first = { tip: tip(), x: Math.abs(mid(vertical.getBoundingClientRect())[0] - mid(uv)[0]) < 1, y: Math.abs(mid(horizontal.getBoundingClientRect())[1] - mid(uv)[1]) < 1, height: Math.abs(vertical.getBoundingClientRect().height - box.height) < 1 };
+      fire('pointermove', { clientX: box.left + box.width * .45, clientY: box.top + 5 });
+      const gap = tip();
+      fire('pointermove', { clientX: box.left + box.width / 2, clientY: box.top - 40 });
+      const outside = tip();
+      return { first, gap, outside, hidden: svg.querySelector('g[aria-hidden]').getAttribute('display') };
+    })()`);
+    assert.deepEqual(hover.first, { tip: ['10:00', '浏览|12.3万', '人数|5.0万'], x: true, y: true, height: true }, '吸附到最近时间点，横线对准离鼠标最近的线');
+    assert.deepEqual(hover.gap, ['10:05', '浏览|14.6万', '人数|—'], '缺失值写成未知，不当成 0');
+    assert.deepEqual({ outside: hover.outside, hidden: hover.hidden }, { outside: null, hidden: 'none' }, '离开绘图区就收起');
+
+    const keys = await page.json(`(() => {
+      const read = (key) => { press(key); return tip()?.[0] ?? null; };
+      const steps = ['ArrowLeft', 'ArrowLeft', 'Home', 'ArrowLeft', 'End'].map(read);
+      return { steps, role: document.querySelector('[id^="kc-tip-"]').getAttribute('role'), escaped: read('Escape'), tab: svg.getAttribute('tabindex') };
+    })()`);
+    assert.deepEqual(keys, { steps: ['10:10', '10:05', '10:00', '10:00', '10:10'], role: 'status', escaped: null, tab: '0' });
+
+    const legend = await page.json(`(() => {
+      const box = svg.querySelector('[data-kc-plot]').getBoundingClientRect(), at = { clientX: box.left + 2, clientY: box.top + 20 };
+      svg.querySelector('[data-kc-kind=legend][data-kc-series=pv]').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      fire('pointermove', at); const onlyUv = tip();
+      fire('pointermove', { clientX: box.left + box.width / 2, clientY: box.top + 20 }); const skipped = tip()[0];
+      svg.querySelector('[data-kc-kind=legend][data-kc-series=pv]').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      return { onlyUv, skipped };
+    })()`);
+    assert.deepEqual(legend.onlyUv, ['10:00', '人数|5.0万'], '图例隐藏的系列不参与查数');
+    assert.notEqual(legend.skipped, '10:05', '剩下的系列在该时间没有数据时，吸附到有数据的时间');
+
+    const touch = await page.json(`(() => {
+      const box = svg.querySelector('[data-kc-plot]').getBoundingClientRect(), at = { clientX: box.left + 2, clientY: box.top + 20 };
+      fire('pointerdown', at, svg, { pointerType: 'touch' }); fire('pointerleave', at, svg, { pointerType: 'touch' }); svg.dispatchEvent(new MouseEvent('click', { bubbles: true, ...at }));
+      const kept = tip()?.[0]; fire('pointerdown', { clientX: 1, clientY: 1 }, document.body); const dismissed = tip();
+      fire('pointermove', at); window.dispatchEvent(new Event('beforeprint')); const printed = tip();
+      fire('pointermove', at); window.dispatchEvent(new Event('scroll')); const scrolled = tip();
+      detach();
+      return { kept, dismissed, printed, scrolled, restored: svg.outerHTML === before };
+    })()`);
+    assert.deepEqual(touch, { kept: '10:00', dismissed: null, printed: null, scrolled: null, restored: true }, '点按后保留，点图外、打印和滚动时收起；移除交互后 SVG 完全还原');
+  });
+});
+
+test('inspect tips share one layout, name both ends of a flow and replace the native SVG title', async () => {
+  const sankey = {
+    chart: 'sankey', title: '接口到链路', unit: '次', interaction: ['inspect'],
+    data: { nodes: [{ id: 'a', label: '新版列表' }, { id: 'b', label: '推荐' }, { id: 'c', label: '兜底' }], edges: [{ source: 'a', target: 'b', value: 45 }, { source: 'a', target: 'c', value: 19 }] },
+  };
+  const theme = { ...createRenderer({ specs: [sankey] }).themes.paper, id: 'tip-paper', surface: '#fffdf8', line2: '#123456', fontFamily: 'Georgia, serif' };
+  await withChart(sankey, { theme, lang: 'zh' }, async (page) => {
+    const flow = await page.json(`(() => {
+      const over = (el) => { fire('pointerover', centerOf(el), el); return tip(); };
+      const edge = svg.querySelector('path[data-kc-kind=edge]'), style = () => getComputedStyle(document.querySelector('[id^="kc-tip-"]'));
+      const result = { title: svg.querySelector(':scope > title'), label: svg.getAttribute('aria-label'), labelledby: svg.getAttribute('aria-labelledby'),
+        edge: over(edge), swatch: document.querySelector('[id^="kc-tip-"] i').style.opacity, reading: over(svg.querySelector('text[data-kc-kind=edge-label]')), node: over(svg.querySelector('rect[data-kc-kind=node]')), name: over(svg.querySelector('text[data-kc-kind=label]')) };
+      const { backgroundColor, borderTopColor, fontFamily } = style();
+      fire('pointerleave', {}); const left = tip(); detach();
+      return { ...result, look: { backgroundColor, borderTopColor, fontFamily }, left, restored: svg.outerHTML === before };
+    })()`);
+    assert.deepEqual({ title: flow.title, label: flow.label, labelledby: flow.labelledby }, { title: null, label: '接口到链路', labelledby: null }, '去掉浏览器自带提示，名称仍可读');
+    assert.deepEqual(flow.edge, ['新版列表 → 推荐', '45次']);
+    assert.equal(flow.swatch, '0.32', '色块和半透明的流带同样深浅');
+    assert.deepEqual(flow.reading, flow.edge, '压在流带的读数上时，说的还是这条流带');
+    assert.deepEqual(flow.node, ['新版列表', '64次']);
+    assert.deepEqual(flow.name, flow.node);
+    assert.deepEqual(flow.look, { backgroundColor: 'rgb(255, 253, 248)', borderTopColor: 'rgb(18, 52, 86)', fontFamily: 'Georgia, serif' }, '提示跟随图表主题');
+    assert.deepEqual({ left: flow.left, restored: flow.restored }, { left: null, restored: true });
+  }, { lang: 'en' });
+
+  const heatmap = {
+    chart: 'heatmap', title: '慢步骤', interaction: ['inspect'], data: [{ r: '播客', s: '附加信息', v: 82 }, { r: '播客', s: 'IP 属地', v: 6 }],
+    encode: { row: 'r', column: 's', value: 'v' }, fields: { v: { label: '次数', unit: '次' } },
+  };
+  await withChart(heatmap, {}, async (page) => {
+    const cell = await page.json(`(() => {
+      const mark = svg.querySelector('[data-kc-record]'), number = [...svg.querySelectorAll('text')].find((el) => el.textContent === '82次');
+      fire('pointerover', centerOf(mark), mark); const onCell = tip();
+      fire('pointerover', centerOf(number), number); const onNumber = tip();
+      const edge = { clientX: innerWidth - 4, clientY: innerHeight - 4 }; fire('pointermove', edge, mark);
+      const box = document.querySelector('[id^="kc-tip-"]').getBoundingClientRect();
+      return { onCell, onNumber, inside: box.right <= innerWidth && box.bottom <= innerHeight };
+    })()`);
+    assert.deepEqual(cell, { onCell: ['播客 / 附加信息', '次数|82次'], onNumber: ['播客 / 附加信息', '次数|82次'], inside: true });
+  });
+});
+
 test('attach interactions follow each chart contract and print/cleanup restore static state', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'kchart-interaction-'));
   const file = join(dir, 'interaction.html');
@@ -43,7 +161,7 @@ test('attach interactions follow each chart contract and print/cleanup restore s
 
     const inspect = await page.json(`(() => { const node=document.querySelector('#root'); node.dispatchEvent(new PointerEvent('pointerover',{bubbles:true,clientX:40,clientY:40})); return {text:document.querySelector('[role=tooltip]')?.textContent, described:node.getAttribute('aria-describedby'), html:document.querySelector('[role=tooltip]')?.innerHTML}; })()`);
     assert.equal(inspect.text, '根节点');
-    assert.equal(inspect.html, '根节点', 'inspect 通过 textContent 插入，不能解释 HTML');
+    assert.match(inspect.html, /^<div[^>]*>根节点<\/div>$/, '没有数值时只显示标题一行');
     assert.ok(inspect.described);
 
     const dragged = await page.json(`(() => {

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.0
+
+### Added
+
+- Line charts accept `"interaction": ["crosshair"]`. Anywhere in the plot, the pointer snaps to the nearest category: a vertical guide marks it, a horizontal guide marks the closest line, and the tooltip lists every visible series, with `—` for missing values. Series hidden through `legend` are skipped. Arrow keys, Home and End move between categories, and Escape dismisses the tooltip. `crosshair` replaces `inspect` and cannot be combined with it.
+- `attach(svg, spec, options?)` accepts the `lang` and `theme` the chart was rendered with. Without them, tooltips keep following the document language and the page's `--viz-*` variables.
+
+### Changed
+
+- All tooltips share one layout: a heading, then a color swatch, name and value per row, in the chart's font. They follow the pointer, flip at the viewport edge, and close when the page scrolls.
+- Tooltips on Sankey and network links name both ends. Sankey nodes also show their total, which adds `data-kc-value` to node marks. Pointing at a label shows the mark it describes, and text that only repeats itself no longer opens a tooltip.
+- While `inspect` or `crosshair` is attached, the SVG `<title>` moves to `aria-label`, so the browser no longer shows a second tooltip. The disposer restores it.
+
 ## 0.4.0
 
 ### Breaking

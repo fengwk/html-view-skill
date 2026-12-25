@@ -341,13 +341,14 @@ function validate(spec) {
 	if (spec.interaction !== void 0) {
 		if (!Array.isArray(spec.interaction) || spec.interaction.some((action) => ![
 			"inspect",
+			"crosshair",
 			"legend",
 			"focus",
 			"pan-zoom",
 			"drag",
 			"collapse"
 		].includes(action))) err(errors, "/interaction", "包含无效交互");
-		else for (const action of spec.interaction) if (!(action === "inspect" || action === "legend" && [
+		else for (const action of spec.interaction) if (!(action === "inspect" || action === "crosshair" && spec.chart === "line" || action === "legend" && [
 			"line",
 			"area",
 			"bar",
@@ -370,6 +371,7 @@ function validate(spec) {
 			"geo-scatter"
 		].includes(spec.chart) || action === "drag" && spec.chart === "network" && spec.layout === "force" || action === "collapse" && ["tree", "mindmap"].includes(spec.chart))) err(errors, "/interaction", `该图型不支持 ${action}`);
 		if (Array.isArray(spec.interaction) && spec.interaction.includes("drag") && !spec.interaction.includes("pan-zoom")) err(errors, "/interaction", "drag必须搭配pan-zoom");
+		if (Array.isArray(spec.interaction) && spec.interaction.includes("crosshair") && spec.interaction.includes("inspect")) err(errors, "/interaction", "crosshair已包含查数，不能与inspect同时声明");
 	}
 	if (spec.annotations !== void 0) {
 		const allowedCharts = [
@@ -1181,6 +1183,7 @@ function schema(chart) {
 			type: "array",
 			items: { enum: [
 				"inspect",
+				"crosshair",
 				"legend",
 				"focus",
 				"pan-zoom",

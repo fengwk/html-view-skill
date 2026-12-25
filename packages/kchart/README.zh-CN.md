@@ -25,7 +25,7 @@ const bars = await render({
 
 渲染选项包括 `width`、`lang`、`theme`、`media`、`frame`、`prefix` 和 `measure(text, size, weight, fontFamily)`。宿主已有图框时可设置 `frame: false`，此时题名由宿主显示：数据图取规格中的 `title`、`subtitle`；结构图把题名放在 `scene.heading` 返回，图内不再绘制（下文的 compact 嵌入模式除外，会在图形上方画一次）。每个内联 SVG 应使用不同的 `prefix`；结构图可能宽于请求值，建议让容器可以横向滚动。
 
-KChart 不负责挂载：拥有 DOM 的页面自己放置 SVG。规格声明了 `interaction` 的数据图，可由本异步入口的 `attach(svg, spec)` 把交互挂到已放置的 SVG 上；该调用按需加载交互层，并返回用于移除交互的 dispose 函数。
+KChart 不负责挂载：拥有 DOM 的页面自己放置 SVG。规格声明了 `interaction` 的数据图，可由本异步入口的 `attach(svg, spec, { lang, theme })` 把交互挂到已放置的 SVG 上；该调用按需加载交互层，并返回用于移除交互的 dispose 函数。`lang` 和 `theme` 传与 `render()` 相同的值，提示就和图表一致；不传时跟随页面语言和页面的 `--viz-*` 变量。`inspect` 用于任意图型，逐个查看图形；`crosshair` 用于折线图，一次列出最近时点上所有系列的数值。
 
 嵌入页面时，可在异步或同步 `diagram()`、或 Mermaid 适配器的 `render()` 中传入 `compact: true`。布局宽度上限为 720px，画布贴合可见内容、不再居中，文字使用 12–14px。同时设置 `frame: false` 时，不绘制外层图框；有标题的图只在图形上方显示一次标题，左对齐并按布局宽度换行。`compact` 默认关闭。
 

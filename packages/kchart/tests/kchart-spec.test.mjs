@@ -195,6 +195,19 @@ test('组合层数值和轴范围不能绕过语义校验', () => {
   assert.ok(K.validate({...bar,chart:'line',fields:{v:{scale:'log',domain:[0,3]}}}).errors.length);
 });
 
+test('十字线只用于折线图且不与inspect并用；没有声明时SVG不多写绘图区', () => {
+  const line={chart:'line',data:[{t:'a',v:1},{t:'b',v:2}],encode:{category:'t',value:'v'}};
+  const errors=(spec)=>K.validate(spec).errors.map(error=>error.message);
+  assert.deepEqual(errors({...line,interaction:['crosshair','legend']}),[]);
+  assert.deepEqual(errors({...line,chart:'area',interaction:['crosshair']}),['该图型不支持 crosshair']);
+  assert.ok(errors({...line,interaction:['crosshair','inspect']}).some(message=>message.includes('inspect')));
+  assert.ok(plain(K.schema('line')).properties.interaction.items.enum.includes('crosshair'));
+  const {render}=createRenderer();
+  const still=render(line).svg;
+  assert.equal(render({...line,interaction:['inspect']}).svg.includes('data-kc-plot'),false);
+  assert.equal(render({...line,interaction:['crosshair']}).svg.replace(/<rect[^>]*data-kc-plot[^>]*><\/rect>/,'').replaceAll(/kc-[a-z0-9]+-/g,''),still.replaceAll(/kc-[a-z0-9]+-/g,''));
+});
+
 test('schema从完整catalog动态枚举图型，不开放额外声明字段', () => {
   // schema与运行时catalog同源；额外字段不因schema生成而被隐式放行。
   const schema = plain(K.schema());

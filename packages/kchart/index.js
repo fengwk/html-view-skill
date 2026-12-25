@@ -71,7 +71,7 @@ export async function check(source, options = {}) {
 }
 
 // The interaction layer is the only code that reads the DOM, so it loads on first use.
-export async function attach(svg, spec) {
+export async function attach(svg, spec, options) {
   const { attach: attachSvg } = await import('./src/interaction.js');
-  return attachSvg(svg, spec);
+  return attachSvg(svg, spec, options);
 }

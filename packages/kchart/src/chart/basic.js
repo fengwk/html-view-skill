@@ -282,6 +282,8 @@ const lineArea = (spec, ctx) => {
   });
   const baseline = fieldMeta.scale !== 'log' && ticks.min <= 0 && ticks.max >= 0 ? y(0) : plot.bottom;
   layout.children.push(ctx.line(plot.left, baseline, plot.right, baseline, { stroke: ctx.color('axis'), 'stroke-width': 1 }));
+  // 十字线需要绘图区边界；没有声明时不写，静态 SVG 保持不变。
+  if (spec.interaction?.includes('crosshair')) layout.children.push(ctx.rect(plot.left, plot.top, plot.right - plot.left, plot.bottom - plot.top, { fill: 'none', meta: { plot: 'line' } }));
   // 相邻标签的文字框之间至少留 8px；首尾标签只向绘图区内伸出。
   const crowded = (a, b) => {
     const gap = (b - a) * axisLength(plot.right) / Math.max(1, categoryCount - 1);

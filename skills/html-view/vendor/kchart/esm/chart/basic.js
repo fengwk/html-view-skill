@@ -381,6 +381,10 @@ var lineArea = (spec, ctx) => {
 		stroke: ctx.color("axis"),
 		"stroke-width": 1
 	}));
+	if (spec.interaction?.includes("crosshair")) layout.children.push(ctx.rect(plot.left, plot.top, plot.right - plot.left, plot.bottom - plot.top, {
+		fill: "none",
+		meta: { plot: "line" }
+	}));
 	const crowded = (a, b) => {
 		const gap = (b - a) * axisLength(plot.right) / Math.max(1, categoryCount - 1);
 		const leftWidth = labelWidth(ctx, data.categories[a], 12), rightWidth = labelWidth(ctx, data.categories[b], 12);

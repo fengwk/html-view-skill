@@ -174,11 +174,12 @@ function validate(spec) {
   }
   if (spec.interaction !== undefined) {
     if (!Array.isArray(spec.interaction)
-      || spec.interaction.some(action => !['inspect', 'legend', 'focus', 'pan-zoom', 'drag', 'collapse'].includes(action))) {
+      || spec.interaction.some(action => !['inspect', 'crosshair', 'legend', 'focus', 'pan-zoom', 'drag', 'collapse'].includes(action))) {
       err(errors, '/interaction', '包含无效交互');
     } else {
       for (const action of spec.interaction) {
         const supported = action === 'inspect'
+          || action === 'crosshair' && spec.chart === 'line'
           || action === 'legend' && ['line', 'area', 'bar', 'column', 'scatter'].includes(spec.chart)
           || action === 'focus' && ['network', 'sankey', 'threads', 'tree', 'mindmap', 'parallel'].includes(spec.chart)
           || action === 'pan-zoom' && ['network', 'tree', 'mindmap', 'sankey', 'threads', 'choropleth', 'geo-scatter'].includes(spec.chart)
@@ -189,6 +190,9 @@ function validate(spec) {
     }
     if (Array.isArray(spec.interaction) && spec.interaction.includes('drag') && !spec.interaction.includes('pan-zoom')) {
       err(errors, '/interaction', 'drag必须搭配pan-zoom');
+    }
+    if (Array.isArray(spec.interaction) && spec.interaction.includes('crosshair') && spec.interaction.includes('inspect')) {
+      err(errors, '/interaction', 'crosshair已包含查数，不能与inspect同时声明');
     }
   }
   if (spec.annotations!==undefined) {
@@ -724,7 +728,7 @@ function parse(text) {
 }
 function schema(chart){
   if (chart !== undefined && (typeof chart !== 'string' || !catalog[chart])) throw new TypeError('未知图型，请从图型目录中选择');
-  const properties={chart:{type:'string',enum:chart === undefined ? Object.keys(catalog) : [chart]},title:{type:'string'},subtitle:{type:'string'},source:{type:'string'},note:{type:'string'},unit:{type:'string',not:{const:'%'}},variant:{type:'string'},layout:{type:'string'},data:{},encode:{type:'object',additionalProperties:{type:['string','array']}},fields:{type:'object',additionalProperties:{type:'object',properties:{label:{type:'string'},type:{enum:['number','category','date','month','datetime']},unit:{type:'string'},format:{enum:['number','percent']},decimals:{type:'integer',minimum:0,maximum:6},domain:{type:'array'},scale:{enum:['linear','log']}},additionalProperties:false}},sort:{type:'object',properties:{field:{type:'string'},direction:{enum:['asc','desc']}},required:['field','direction'],additionalProperties:false},emphasis:{type:'object'},annotations:{type:'array'},interaction:{type:'array',items:{enum:['inspect','legend','focus','pan-zoom','drag','collapse']}},stack:{enum:['absolute','percent']},unitMark:{type:'object'},range:{type:'array',minItems:2,maxItems:2,items:{type:'number'}},start:{type:'number'},layers:{type:'array'},period:{type:'string',pattern:'^\\d{4}$'},directed:{type:'boolean'}};
+  const properties={chart:{type:'string',enum:chart === undefined ? Object.keys(catalog) : [chart]},title:{type:'string'},subtitle:{type:'string'},source:{type:'string'},note:{type:'string'},unit:{type:'string',not:{const:'%'}},variant:{type:'string'},layout:{type:'string'},data:{},encode:{type:'object',additionalProperties:{type:['string','array']}},fields:{type:'object',additionalProperties:{type:'object',properties:{label:{type:'string'},type:{enum:['number','category','date','month','datetime']},unit:{type:'string'},format:{enum:['number','percent']},decimals:{type:'integer',minimum:0,maximum:6},domain:{type:'array'},scale:{enum:['linear','log']}},additionalProperties:false}},sort:{type:'object',properties:{field:{type:'string'},direction:{enum:['asc','desc']}},required:['field','direction'],additionalProperties:false},emphasis:{type:'object'},annotations:{type:'array'},interaction:{type:'array',items:{enum:['inspect','crosshair','legend','focus','pan-zoom','drag','collapse']}},stack:{enum:['absolute','percent']},unitMark:{type:'object'},range:{type:'array',minItems:2,maxItems:2,items:{type:'number'}},start:{type:'number'},layers:{type:'array'},period:{type:'string',pattern:'^\\d{4}$'},directed:{type:'boolean'}};
   const entries=Object.values(catalog).filter(c=>chart === undefined || c.name === chart);
   const anyOf=entries.map(c=>{
     const base={required:['chart','data'],properties:{chart:{const:c.name}}};

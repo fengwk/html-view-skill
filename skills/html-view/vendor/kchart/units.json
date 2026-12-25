@@ -4,7 +4,7 @@
     "deps": [
       "chart/registry"
     ],
-    "bytes": 28695
+    "bytes": 28834
   },
   "chart/catalog": {
     "file": "units/chart/catalog.js",
@@ -83,14 +83,14 @@
       "chart/registry",
       "chart/spec"
     ],
-    "bytes": 21077
+    "bytes": 21106
   },
   "chart/spec": {
     "file": "units/chart/spec.js",
     "deps": [
       "chart/catalog"
     ],
-    "bytes": 40656
+    "bytes": 40895
   },
   "chart/stat-compare": {
     "file": "units/chart/stat-compare.js",
@@ -728,8 +728,9 @@
   "interaction": {
     "file": "units/interaction.js",
     "deps": [
-      "chart/fields"
+      "chart/fields",
+      "core/theme"
     ],
-    "bytes": 12414
+    "bytes": 17657
   }
 }

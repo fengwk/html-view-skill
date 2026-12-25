@@ -134,8 +134,15 @@ export interface AttachTarget {
   querySelectorAll(selectors: string): ArrayLike<AttachTarget>;
 }
 
+export interface AttachOptions {
+  /** Language of the tooltips; defaults to the document language. */
+  lang?: string;
+  /** Theme the chart was rendered with. Without it, tooltips read the page's `--viz-*` variables. */
+  theme?: string | Theme;
+}
+
 /** Wire the spec's interaction actions onto a rendered SVG and resolve to a disposer. */
-export function attach(svg: AttachTarget, spec?: ChartSpec): Promise<() => void>;
+export function attach(svg: AttachTarget, spec?: ChartSpec, options?: AttachOptions): Promise<() => void>;
 export function theme(idOrObject?: string | Theme, options?: { media?: Media }): Theme;
 export const themes: Readonly<Record<string, Theme>>;
 export const catalog: Readonly<Record<string, ChartType>>;

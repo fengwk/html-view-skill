@@ -369,7 +369,7 @@ function sankey(spec, ctx) {
     const total = Math.max(sum(edges.filter((e) => e.target === n.id)), sum(edges.filter((e) => e.source === n.id)));
     const lines = showValues && name.length ? [...name, ctx.format(total, 'edge.value')] : name;
     const width = Math.max(12, ...lines.map((line) => ctx.measure(line, labelSize, 400)));
-    return [n.id, { lines, width, height: lines.length * 14, totalIndex: name.length ? name.length : -1 }];
+    return [n.id, { lines, width, total, height: lines.length * 14, totalIndex: name.length ? name.length : -1 }];
   }));
   const maxLabelLines = Math.max(1, ...[...wrapped.values()].map((item) => item.lines.length));
   // stage 只是排列序号，不画成文字；列的位置已经表达阶段。
@@ -585,7 +585,7 @@ function sankey(spec, ctx) {
   for (const n of nodes) {
     const p = pos.get(n.id), box = wrapped.get(n.id), related = edges.filter((e) => e.source === n.id || e.target === n.id).map((e) => String(e.id ?? `${e.source}-${e.target}`));
     const appearance = n[sankeyPresentation], start = children.length;
-    children.push(ctx.rect(p.x, p.y, p.w, p.h, { rx: 3, fill: ctx.design[appearance?.status] || ctx.color('tone1'), 'fill-opacity': '.85', meta: { kind: 'node', node: String(n.id), stage: stageMap.get(n.id), related, ...(spec[sankeyPresentation] ? { id: String(n.id) } : {}) } }));
+    children.push(ctx.rect(p.x, p.y, p.w, p.h, { rx: 3, fill: ctx.design[appearance?.status] || ctx.color('tone1'), 'fill-opacity': '.85', meta: { kind: 'node', node: String(n.id), stage: stageMap.get(n.id), value: showValues ? box.total : null, related, ...(spec[sankeyPresentation] ? { id: String(n.id) } : {}) } }));
     if (vertical) {
       // 标签写在节点右侧的实测槽位里，不穿过下一阶段的节点和流量读数。
       const lines = box.lines;
