@@ -24,7 +24,7 @@ const waitFor = (page, expression, label) => page.evaluate(`new Promise((resolve
 })`);
 
 // 意图：真实 Chrome 验证 KChart 异步图题编号/交叉引用，并覆盖评论 UI、键盘操作与导出协议。
-test('doc runtime renders a KChart figure and supports numbered xrefs and Review Document comments', { skip: !chrome && '未找到可执行 Chrome；设置 CHROME_PATH 后自动启用此浏览器回归' }, async () => {
+test('doc runtime renders a KChart figure and supports numbered xrefs and exported comments', { skip: !chrome && '未找到可执行 Chrome；设置 CHROME_PATH 后自动启用此浏览器回归' }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'htmlview-doc-browser-'));
   const file = join(dir, 'document.html');
   const title = '虚构服务访问量比较';
@@ -101,11 +101,9 @@ test('doc runtime renders a KChart figure and supports numbered xrefs and Review
 
     await page.evaluate(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (text) => { window.__reviewExport = text; return Promise.resolve(); } } })`);
     await page.evaluate("document.querySelector('.cm-copy').click()");
-    await waitFor(page, 'typeof window.__reviewExport === "string"', 'Review Document 导出文本');
+    await waitFor(page, 'typeof window.__reviewExport === "string"', '评论导出文本');
     const exported = await page.evaluate('window.__reviewExport');
-    assert.match(exported, /^Review Document: 虚构服务说明\nFile: /);
-    assert.match(exported, /§\d+ 服务概览\n\nSelected Text\n```\n选择这段虚构文字作为审阅锚点\n```/);
-    assert.match(exported, /User Comment\n```\n核对这段虚构说明\n```/);
+    assert.equal(exported, `Review comments on ${file}\n\n> ${selected}\n核对这段虚构说明\n`);
 
     // Escape 关闭未保存编辑框，保留已保存评论。
     await page.evaluate(`(() => {
@@ -122,6 +120,225 @@ test('doc runtime renders a KChart figure and supports numbered xrefs and Review
     assert.equal(await page.evaluate('document.querySelector(".cm-editor").hidden'), true);
   } finally {
     await page?.close();
+    await browser?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// 意图：标题、导语和摘要排在 .doc-body 之前，也要能评论；刷新后仍定位到原文，不落到目录里的同名文字。
+test('doc comments cover the title, lead and summary before the first chapter', { skip: !chrome && '未找到可执行 Chrome；设置 CHROME_PATH 后自动启用此浏览器回归' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'htmlview-doc-lead-'));
+  let browser;
+  try {
+    const source = join(dir, 'lead.md');
+    const file = join(dir, 'lead.html');
+    writeFileSync(source, '# 虚构系统\n\n服务概览\n\n第二段虚构导语。\n\n## 服务概览\n\n章节正文。\n');
+    await buildDoc([source, '--out', file, '--theme', 'claude', '--lang', 'zh-CN']);
+    browser = await launchBrowser({ chromePath: chrome });
+    const page = await browser.newPage();
+    // 窄屏时移动端目录可见，且排在导语之前。
+    await page.setViewport({ width: 600, height: 900 });
+    await page.goto(pathToFileURL(file).href);
+    // 选中后等过防抖时间，返回是否出现评论入口。
+    const select = (start, end = start) => page.evaluate(`(async () => {
+      const range = document.createRange();
+      range.setStart(${start}, 0);
+      range.setEnd(${end}, ${end}.childNodes.length);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      return !document.querySelector('.cm-action').hidden;
+    })()`);
+    const lead = `document.querySelector('.main > section p')`;
+    const chapter = `document.querySelector('.doc-body p')`;
+    assert.equal(await page.evaluate(`${lead}.closest('.doc-body') === null`), true, '导语在 .doc-body 之外');
+    assert.equal(await select(`document.querySelector('h1')`), true, '标题');
+    assert.equal(await select(lead, chapter), true, '从导语选到章节');
+    assert.equal(await select(chapter), true, '章节正文');
+    await page.evaluate(`document.querySelector('.toc-mobile').open = true`);
+    assert.equal(await select(`document.querySelector('.toc-mobile a')`), false, '目录');
+    assert.equal(await select(lead), true, '导语');
+    await page.evaluate(`document.querySelector('.cm-action').click()`);
+    await page.evaluate(`document.querySelector('.cm-input').value = '核对导语'; document.querySelector('.cm-save').click();`);
+    await page.goto(pathToFileURL(file).href);
+    await waitFor(page, 'document.querySelectorAll(".cm-item").length === 1', '刷新后保留评论');
+    assert.deepEqual(await page.json(`JSON.stringify((() => {
+      const [range] = CSS.highlights.get('doc-comment');
+      return { where: document.querySelector('.cm-jump').textContent, text: range.toString(), lead: ${lead}.contains(range.startContainer) };
+    })())`), { where: '正文开头', text: '服务概览', lead: true });
+  } finally {
+    await browser?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// 意图：评论必须落在读者选的那一处，不是同名文字的第一处；刷新、图形重画后不变。导出用最少的字让每条引用只对应一处。
+test('doc comments anchor to the selected occurrence and export minimal unambiguous quotes', { skip: !chrome && '未找到可执行 Chrome；设置 CHROME_PATH 后自动启用此浏览器回归' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'htmlview-doc-anchor-'));
+  let browser;
+  try {
+    const source = join(dir, 'anchor.md');
+    const file = join(dir, 'anchor.html');
+    const long = '这一段从独特的开头讲起，中间依次说明虚构服务的部署、监控、扩容和回滚步骤，再补充几条虚构的注意事项，最后落到独特的结尾。';
+    writeFileSync(source, `# 虚构系统
+
+## 第一章
+
+前面提到重复词。
+
+后面又见重复词。
+
+查看[参考链接文字](https://example.com)即可。
+
+${long}
+
+| 名称 | 状态 |
+| --- | --- |
+| 甲服务 | 正常 |
+| 乙服务 | 正常 |
+
+\`\`\`mermaid
+---
+title: 虚构流程
+---
+flowchart TD
+  A[接收请求] --> B[返回结果]
+\`\`\`
+`);
+    await buildDoc([source, '--out', file, '--theme', 'claude', '--lang', 'zh-CN']);
+    browser = await launchBrowser({ chromePath: chrome });
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1500, height: 1000 });
+    const open = async () => {
+      await page.goto(pathToFileURL(file).href);
+      await page.evaluate('HtmlViewViz.ready()');
+      await page.evaluate(`window.textNode = (selector, text) => {
+        for (const host of document.querySelectorAll(selector)) {
+          const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) if (node.data.includes(text)) return node;
+        }
+        throw new Error('找不到：' + text);
+      }; true`);
+    };
+    const add = async (selector, text, comment) => {
+      await page.evaluate(`(() => {
+        const node = textNode(${JSON.stringify(selector)}, ${JSON.stringify(text)});
+        const start = node.data.indexOf(${JSON.stringify(text)});
+        const range = document.createRange();
+        range.setStart(node, start);
+        range.setEnd(node, start + ${text.length});
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+      })()`);
+      await waitFor(page, `!document.querySelector('.cm-action').hidden`, `评论入口：${text}`);
+      await page.evaluate(`document.querySelector('.cm-action').click();
+        document.querySelector('.cm-input').value = ${JSON.stringify(comment)};
+        document.querySelector('.cm-save').click();`);
+    };
+    // 每条高亮所在的可见段落或图形文字。
+    const marks = () => page.json(`JSON.stringify([...CSS.highlights.get('doc-comment')].map((range) => {
+      const host = range.startContainer.parentElement;
+      return { text: range.toString(), host: (host.closest('p, tr') || host).textContent.trim().replace(/\\s+/g, ' '), visible: range.getClientRects().length > 0 };
+    }))`);
+
+    await open();
+    await add('.doc-body p:nth-of-type(2)', '重复词', '换个说法\n> 看第二处');
+    await add('.doc-body tr:nth-child(2) td:nth-child(2)', '正常', '改为告警');
+    await add('.viz-figure svg text', '返回结果', '补上错误分支');
+    await add('.doc-body p', long, '太长');
+    const expected = [
+      { text: '重复词', host: '后面又见重复词。', visible: true },
+      { text: '正常', host: '乙服务正常', visible: true },
+      { text: '返回结果', host: '返回结果', visible: true },
+      { text: long, host: long, visible: true },
+    ];
+    const byHost = (list) => list.sort((a, b) => (a.host < b.host ? -1 : 1));
+    assert.deepEqual(byHost(await marks()), byHost(expected), '保存后');
+    await open();
+    await waitFor(page, `CSS.highlights.get('doc-comment')?.size === 4`, '图形画出后重新定位');
+    assert.deepEqual(byHost(await marks()), byHost(expected), '刷新后');
+    assert.equal(await page.evaluate(`document.querySelectorAll('.cm-missing').length`), 0);
+
+    await page.evaluate(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (text) => { window.__reviewExport = text; return Promise.resolve(); } } })`);
+    await page.evaluate("document.querySelector('.cm-copy').click()");
+    await waitFor(page, 'typeof window.__reviewExport === "string"', '评论导出文本');
+    const exported = await page.evaluate('window.__reviewExport');
+    assert.equal(exported, [
+      `Review comments on ${file}`,
+      '(⟦⟧ = selected text, rest is context; […] = omitted)',
+      '',
+      '> 又见⟦重复词⟧。',
+      '换个说法',
+      '\\> 看第二处',
+      '',
+      '> 这一段从独特的开头讲起，中间依次 […] 的注意事项，最后落到独特的结尾。',
+      '太长',
+      '',
+      '> 乙服务\t⟦正常⟧',
+      '改为告警',
+      '',
+      '> 返回结果',
+      '补上错误分支',
+      '',
+    ].join('\n'));
+
+    // 源码软换行不拆引用；省略长引用时不切坏 emoji；极常见的字也要很快定位。
+    const soft = '软换行的开头文字虚构甲乙丙丁🚀';
+    const many = '的'.repeat(20000);
+    await page.evaluate(`localStorage.clear()`);
+    await open();
+    const quotes = await page.json(`(async () => {
+      const p = document.querySelector('.doc-body p');
+      p.textContent = ${JSON.stringify(soft)} + '\\n' + '中间一段虚构说明文字用来撑长这条引用的内容'.repeat(2) + '🚀结尾虚构文字甲乙丙丁戊己庚辛';
+      const extra = document.querySelector('.doc-body p:nth-of-type(2)');
+      extra.textContent = ${JSON.stringify(many)};
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (text) => { window.__reviewExport = text; return Promise.resolve(); } } });
+      const add = async (node, from, to) => {
+        const range = document.createRange();
+        range.setStart(node, from); range.setEnd(node, to);
+        getSelection().removeAllRanges(); getSelection().addRange(range);
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        document.querySelector('.cm-action').click();
+        document.querySelector('.cm-input').value = 'x';
+        const start = performance.now();
+        document.querySelector('.cm-save').click();
+        return performance.now() - start;
+      };
+      await add(p.firstChild, 0, p.firstChild.length);
+      await add(p.firstChild, 9, 20);
+      const ms = await add(extra.firstChild, 10000, 10001);
+      const at = [...CSS.highlights.get('doc-comment')].find((r) => r.toString() === '的').startOffset;
+      document.querySelector('.cm-copy').click();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return JSON.stringify({ ms, at, text: window.__reviewExport });
+    })()`);
+    assert.equal(quotes.at, 10000);
+    assert.ok(quotes.ms < 1000, `定位耗时 ${quotes.ms} ms`);
+    assert.ok(quotes.text.isWellFormed(), 'emoji 完整');
+    assert.match(quotes.text, /> 软换行的开头文字虚构甲乙丙丁🚀 \[…\] 🚀?结尾虚构文字甲乙丙丁戊己庚辛\n/);
+    assert.match(quotes.text, /> 构甲乙丙丁🚀 中间一\nx/, '软换行是空格');
+    assert.match(quotes.text, /> 的\n\(match 10004 of 20007 in rendered text\)\nx/);
+    await page.evaluate('localStorage.clear()');
+    await open();
+
+    // 拖动链接由浏览器接管，只有 pointercancel；之后用键盘选字仍要出现评论入口。
+    const link = await page.json(`JSON.stringify((() => {
+      window.__cancelled = false;
+      document.addEventListener('pointercancel', () => { window.__cancelled = true; });
+      const a = textNode('.doc-body a[href^="https"]', '参考链接文字').parentElement;
+      a.scrollIntoView({ block: 'center' });
+      const r = a.getBoundingClientRect();
+      return { left: r.left, right: r.right, y: r.top + r.height / 2 };
+    })())`);
+    const mouse = (type, x, buttons) => page.send('Input.dispatchMouseEvent', { type, x, y: link.y, button: 'left', buttons, clickCount: 1 });
+    await mouse('mousePressed', link.left + 2, 1);
+    for (let i = 1; i <= 5; i += 1) await mouse('mouseMoved', link.left + 2 + (link.right - link.left) * i / 5, 1);
+    await mouse('mouseReleased', link.right, 0);
+    await waitFor(page, 'window.__cancelled', '链接拖动');
+    await add('.doc-body p', '前面提到', '拖动链接后仍可评论');
+    assert.equal(await page.evaluate('document.querySelectorAll(".cm-item").length'), 1);
+  } finally {
     await browser?.close();
     rmSync(dir, { recursive: true, force: true });
   }

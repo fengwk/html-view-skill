@@ -203,7 +203,7 @@ These eight figures were rendered by the current skill. The Gantt chart is label
 
 ## Comments and copy
 
-Rendered documents support comments on a text selection. Select a passage, choose Comment, and the note is stored locally. Copy all exports a `Review Document` block for an agent, including `File`, the selected text and the comment.
+Rendered documents support comments on a text selection. Select a passage, choose Comment, and the note is stored locally. Copy all exports short text for an agent: the file path, then a quote and a comment for each note. When a quote appears more than once in the document, just enough surrounding text is added to tell the places apart.
 
 Figures and code blocks show a copy icon on hover or keyboard focus. It copies the figure source or the code; the icon turns into a check mark when the copy succeeds. On touch devices the icon stays visible.
 

@@ -67,6 +67,8 @@
 
   /* 章节、锚点、目录、交叉引用 */
   const body = $('.doc-body');
+  /* 整份内容：标题、导语、摘要都在 .doc-body 之外，图表编号与评论按这个范围算 */
+  const content = $('.main') || body;
   const heads = body ? $$('h2, h3', body) : [];
   let n2 = 0;
   let n3 = 0;
@@ -104,7 +106,7 @@
     el.prepend(s);
   };
   const annotate = () => {
-    const scope = $('.main') || body || document;
+    const scope = content || document;
     targetLabels.clear();
     let figs = 0;
     $$('.viz-figure', scope).forEach((fig) => {
@@ -361,8 +363,12 @@
     return b;
   };
 
+  let refreshComments = () => {};
   const initComments = () => {
-    if (!body) return;
+    if (!content) return;
+    /* 可评论的文字：整份内容，不含其中的移动端目录 */
+    const commentable = (node) => content.contains(node)
+      && !(node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement).closest('.toc-mobile');
     const docId = ($('meta[name="htmlview:doc:id"]') || {}).content || location.pathname;
     const storeKey = 'htmlview-comments:' + docId;
     const isComment = (c) => c && typeof c.id === 'string' && typeof c.text === 'string' && typeof c.comment === 'string';
@@ -378,58 +384,121 @@
       } catch (e) { /* 浏览器不让存时，评论只留在这次打开的页面里 */ }
     };
 
-    /* 位置：选区起点所在的 h2 / h3，编号与目录、交叉引用一致；章节被删时用保存时的文字 */
-    const sectionOf = (node) => {
-      let found = null;
-      for (const e of entries) {
-        if (e.h === node || (e.h.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)) found = e;
-        else break;
-      }
-      return found;
-    };
     const sectionLabel = (e) => '§' + label(e) + ' ' + e.text;
-    const whereOf = (c) => {
-      const e = byId.get(c.section);
-      return e ? sectionLabel(e) : (c.where || T.cmStart);
-    };
 
-    /* 找回原文：选区文字与 DOM 文字的空白不一致（换行、单元格分隔），两边都去掉空白再比对；
-       先从评论所在章节往后找，找不到再从头找 */
+    /* 正文索引：flat 是去掉空白的全部正文，逐字对应 DOM 位置；gaps 记每个字前面的空白或换段。
+       看不见的文字（图形源码、SVG 说明）和运行时加的锚点、提示、按钮不算正文；折叠内容算 */
+    const SKIP = '.toc-mobile, .h-anchor, .scroll-hint, .table-hint, button, [hidden], script, style, title, desc';
+    const BLOCK = 'p, li, h1, h2, h3, h4, h5, h6, td, th, pre, dt, dd, summary, caption, figcaption, blockquote, text, div, section, header, main';
     const indexText = () => {
       const chars = [];
       const nodes = [];
       const offsets = [];
-      const sectionStart = new Map();
-      const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+      const gaps = [];
+      const blocks = [];
+      const sections = [{ at: 0, id: '' }];
+      const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT,
+        (node) => (node.nodeType === Node.ELEMENT_NODE && node.matches(SKIP) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT));
+      let gap = '';
+      let br = false;
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        const head = node.parentElement && node.parentElement.closest('h2, h3');
-        if (head && head.id && !sectionStart.has(head.id)) sectionStart.set(head.id, chars.length);
+        if (node.nodeType === Node.ELEMENT_NODE) {
+          if (node.tagName === 'BR') br = true;
+          if (byId.has(node.id)) sections.push({ at: chars.length, id: node.id });
+          continue;
+        }
+        const block = node.parentElement.closest(BLOCK);
         const s = node.data;
         for (let i = 0; i < s.length; i += 1) {
-          if (/\s/.test(s[i])) continue;
+          if (/\s/.test(s[i])) { gap += s[i]; continue; }
+          const last = blocks[blocks.length - 1];
+          if (last && last !== block) {
+            const row = block.closest('tr');
+            gap = row && row === last.closest('tr') ? '\t' : '\n';
+          } else if (br) {
+            gap = '\n';
+          } else if (!block.closest('pre')) {
+            /* 源码里的换行只是空白；图表编号与题目之间靠样式隔开，补一个空格 */
+            const afterNum = !i && last && nodes[nodes.length - 1].parentElement.matches('.fig-num, .tbl-num');
+            gap = gap || afterNum ? ' ' : '';
+          }
           chars.push(s[i]);
           nodes.push(node);
           offsets.push(i);
+          gaps.push(gap);
+          blocks.push(block);
+          gap = '';
+          br = false;
         }
       }
-      return { flat: chars.join(''), nodes, offsets, sectionStart };
+      return { flat: chars.join(''), nodes, offsets, gaps, blocks, sections };
     };
+    /* [from, to) 这段正文，还原空白 */
+    const textOf = (index, from, to) => {
+      let out = '';
+      for (let i = from; i < to; i += 1) out += (i > from ? index.gaps[i] : '') + index.flat[i];
+      return out;
+    };
+    const occurrences = (flat, needle) => {
+      const found = [];
+      for (let at = needle ? flat.indexOf(needle) : -1; at >= 0; at = flat.indexOf(needle, at + 1)) found.push(at);
+      return found;
+    };
+    const sectionAt = (index, at) => index.sections.filter((x) => x.at <= at).pop().id;
+    /* 每处同样的文字：所在章节，以及在该章节里排第几 */
+    const rank = (index, hits) => {
+      let k = 0;
+      let nth = -1;
+      return hits.map((at) => {
+        const from = k;
+        while (k + 1 < index.sections.length && index.sections[k + 1].at <= at) k += 1;
+        nth = k === from ? nth + 1 : 0;
+        return { at, section: index.sections[k].id, nth };
+      });
+    };
+
+    /* 找回原文：同样的文字有多处时，取前后文最吻合的一处，其次看章节和章节内的次序 */
+    const CONTEXT = 32;
     const locate = (index, c) => {
-      const needle = c.text.replace(/\s+/g, '');
-      if (!needle) return null;
-      let at = index.flat.indexOf(needle, index.sectionStart.get(c.section) || 0);
-      if (at < 0) at = index.flat.indexOf(needle);
-      if (at < 0) return null;
-      const end = at + needle.length - 1;
+      let needle = c.text.replace(/\s+/g, '');
+      let hits = occurrences(index.flat, needle);
+      if (!hits.length) {
+        /* 早先保存的标题选区带着锚点的「#」 */
+        needle = c.text.replace(/#\s*(?=\n|$)/g, '').replace(/\s+/g, '');
+        hits = occurrences(index.flat, needle);
+      }
+      if (!hits.length) return null;
+      const before = c.before || '';
+      const after = c.after || '';
+      const score = ({ at, section, nth }) => {
+        const end = at + needle.length;
+        let n = 0;
+        while (n < before.length && before[before.length - 1 - n] === index.flat[at - 1 - n]) n += 1;
+        let m = 0;
+        while (m < after.length && after[m] === index.flat[end + m]) m += 1;
+        return (n + m + (section === c.section ? CONTEXT / 2 : 0)) * 1000 - Math.min(999, Math.abs(nth - (c.nth || 0)));
+      };
+      let at = hits[0];
+      if (hits.length > 1) {
+        let best = -Infinity;
+        rank(index, hits).forEach((hit) => { const v = score(hit); if (v > best) { best = v; at = hit.at; } });
+      }
+      const end = at + needle.length;
       const range = document.createRange();
       range.setStart(index.nodes[at], index.offsets[at]);
-      range.setEnd(index.nodes[end], index.offsets[end] + 1);
-      return { at, range };
+      range.setEnd(index.nodes[end - 1], index.offsets[end - 1] + 1);
+      return { at, end, range, section: sectionAt(index, at) };
     };
 
     const canHighlight = typeof Highlight === 'function' && window.CSS && CSS.highlights;
     let located = new Map();
-    const paint = (activeId) => {
+    let activeId;
+    const whereOf = (c) => {
+      const hit = located.get(c.id);
+      const e = byId.get(hit ? hit.section : c.section);
+      return e ? sectionLabel(e) : ((!hit && c.where) || T.cmStart);
+    };
+    const paint = () => {
       if (!canHighlight) return;
       CSS.highlights.set('doc-comment', new Highlight(...[...located.values()].map((x) => x.range)));
       const active = activeId && located.get(activeId);
@@ -476,13 +545,18 @@
 
     /* 面板与列表按当前评论重画；有评论时面板一直显示，没有时整列去掉。
        列表顺序就是原文在文档里的顺序，找不到原文的排在最后 */
-    const render = (activeId) => {
+    const relocate = () => {
       const index = indexText();
       located = new Map();
       comments.forEach((c) => {
         const hit = locate(index, c);
         if (hit) located.set(c.id, hit);
       });
+      return index;
+    };
+    const render = (id) => {
+      activeId = id;
+      relocate();
       const pos = (c) => (located.has(c.id) ? located.get(c.id).at : Infinity);
       comments.sort((a, b) => pos(a) - pos(b));
       panel.hidden = !comments.length;
@@ -499,10 +573,19 @@
         if (!located.has(c.id)) item.append(el('p', 'cm-missing', T.cmMissing));
         return item;
       }));
-      paint(activeId);
+      paint();
+    };
+    /* 图形异步画出或重画后，原来的位置失效：重新定位；找到与否有变化时才重画列表 */
+    refreshComments = () => {
+      if (!comments.length) return;
+      const found = () => comments.map((c) => located.has(c.id)).join();
+      const old = found();
+      relocate();
+      if (found() === old) paint();
+      else render(activeId);
     };
 
-    /* 选区：两端都在正文里、去掉首尾空白后不为空才算 */
+    /* 选区：从可评论的文字开始、含有正文才算；文字和位置都从正文索引取，不按文字去猜 */
     let pending = null;
     let editing = null;
     let pointerDown = false;
@@ -510,16 +593,36 @@
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
       const range = sel.getRangeAt(0);
-      if (!body.contains(range.startContainer) || !body.contains(range.endContainer)) return null;
-      const text = sel.toString().trim();
-      if (!text) return null;
+      if (!commentable(range.startContainer)) return null;
+      const index = indexText();
+      const firstWhere = (test) => {
+        let lo = 0;
+        let hi = index.flat.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (test(mid)) hi = mid;
+          else lo = mid + 1;
+        }
+        return lo;
+      };
+      const at = firstWhere((i) => range.comparePoint(index.nodes[i], index.offsets[i]) >= 0);
+      const end = firstWhere((i) => range.comparePoint(index.nodes[i], index.offsets[i] + 1) > 0);
+      if (end <= at) return null;
+      const section = sectionAt(index, at);
+      const anchor = {
+        section,
+        where: section ? sectionLabel(byId.get(section)) : T.cmStart,
+        text: textOf(index, at, end),
+        before: index.flat.slice(Math.max(0, at - CONTEXT), at),
+        after: index.flat.slice(end, end + CONTEXT),
+        nth: rank(index, occurrences(index.flat, index.flat.slice(at, end))).find((hit) => hit.at === at).nth,
+      };
       /* 左边取整个选区的左边，其余取选区最末一段；换算成页面坐标，之后滚动页面，浮层仍贴着这段文字 */
       const all = range.getBoundingClientRect();
       const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
       const r = rects[rects.length - 1] || all;
       const box = { left: all.left + scrollX, right: r.right + scrollX, top: r.top + scrollY, bottom: r.bottom + scrollY };
-      const e = sectionOf(range.startContainer);
-      return { text, section: e ? e.h.id : '', where: e ? sectionLabel(e) : T.cmStart, box };
+      return { anchor, box };
     };
     /* 浮层放在选区右侧（按钮）或下方（编辑框）；右侧放不下时换到下方，并收进视口宽度 */
     const place = (node, box, beside) => {
@@ -563,11 +666,12 @@
       if (!editor.hidden && !input.value.trim()) closeEditor();
       pointerDown = true;
     });
-    document.addEventListener('pointerup', () => {
+    /* 拖动链接、触屏长按时浏览器接管手势，只有 pointercancel，没有 pointerup */
+    ['pointerup', 'pointercancel'].forEach((type) => document.addEventListener(type, () => {
       if (!pointerDown) return;
       pointerDown = false;
       setTimeout(showAction, 0);
-    });
+    }));
     window.addEventListener('resize', () => { action.hidden = true; });
 
     const openEditor = () => {
@@ -575,8 +679,8 @@
       editing = pending;
       pending = null;
       action.hidden = true;
-      edWhere.textContent = editing.where;
-      edQuote.textContent = editing.text;
+      edWhere.textContent = editing.anchor.where;
+      edQuote.textContent = editing.anchor.text;
       input.value = '';
       edError.textContent = '';
       editor.hidden = false;
@@ -591,7 +695,7 @@
         return;
       }
       const id = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-      comments.push({ id, section: editing.section, where: editing.where, text: editing.text, comment, at: new Date().toISOString() });
+      comments.push({ id, ...editing.anchor, comment, at: new Date().toISOString() });
       persist();
       closeEditor();
       window.getSelection().removeAllRanges();
@@ -610,17 +714,71 @@
     });
     editor.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeEditor(); });
 
-    /* 复制给 Agent 的纯文本；围栏比文字里最长的反引号串多一个，原文里的代码块不会截断它 */
-    const fenced = (heading, s) => {
-      const f = '`'.repeat(Math.max(3, ...(s.match(/`+/g) || []).map((m) => m.length + 1)));
-      return [heading, f, s, f].join('\n');
+    /* 复制给 Agent 的纯文本：每条是「> 引用」加评论，用最少的字让引用在全文只对应一处。
+       引用唯一就原样给；太短或有重复时补上刚好够区分的前后文，用 ⟦⟧ 圈出所选；太长只留能定位的首尾 */
+    const quoteOf = (index, { at, end }) => {
+      const { flat, blocks, gaps } = index;
+      const unique = (from, to) => {
+        const s = flat.slice(from, to);
+        return flat.indexOf(s) === from && flat.indexOf(s, from + 1) < 0;
+      };
+      /* 不从单词或 emoji 这类双码元字符中间切开 */
+      const inWord = (i) => i > 0 && i < flat.length && !gaps[i] && blocks[i] === blocks[i - 1] && /\w\w|[\ud800-\udbff][\udc00-\udfff]/.test(flat[i - 1] + flat[i]);
+      /* 上下文范围：段落；表格取整行 */
+      const zone = (i) => blocks[i].closest('tr') || blocks[i];
+      const MIN = 6;
+      const REACH = 40;
+      const EDGE = 16;
+      let lo = at;
+      let hi = end;
+      const enough = () => unique(lo, hi) && hi - lo >= MIN;
+      /* 先在所选的段落内补，段落内补完仍有重复才跨段 */
+      const grow = (done, sameZone) => {
+        for (let moved = true; moved && !done();) {
+          moved = false;
+          if (lo > 0 && at - lo < REACH && (!sameZone || zone(lo - 1) === zone(at))) { lo -= 1; moved = true; }
+          if (!done() && hi < flat.length && hi - end < REACH && (!sameZone || zone(hi) === zone(end - 1))) { hi += 1; moved = true; }
+        }
+      };
+      grow(enough, true);
+      grow(() => unique(lo, hi), false);
+      if (!unique(lo, hi)) {
+        const hits = occurrences(flat, flat.slice(at, end));
+        return { quote: textOf(index, at, end), note: `(match ${hits.indexOf(at) + 1} of ${hits.length} in rendered text)` };
+      }
+      const need = Math.min(MIN, hi - lo);
+      const fits = (from, to) => to - from >= need && unique(from, to);
+      while (lo < at && fits(lo + 1, hi)) lo += 1;
+      while (hi > end && fits(lo, hi - 1)) hi -= 1;
+      /* 补到相邻段落时至少带上一小段，不只剩一个标点 */
+      if (zone(lo) !== zone(at)) while (lo > 0 && at - lo < MIN && zone(lo - 1) === zone(lo)) lo -= 1;
+      if (zone(hi - 1) !== zone(end - 1)) while (hi < flat.length && hi - end < MIN && zone(hi) === zone(hi - 1)) hi += 1;
+      while (lo < at && inWord(lo)) lo -= 1;
+      while (hi > end && inWord(hi)) hi += 1;
+      if (lo < at || hi > end) {
+        const all = textOf(index, lo, hi);
+        const from = lo < at ? textOf(index, lo, at).length + gaps[at].length : 0;
+        const to = from + textOf(index, at, end).length;
+        return { quote: all.slice(0, from) + '⟦' + all.slice(from, to) + '⟧' + all.slice(to) };
+      }
+      let head = at + EDGE;
+      while (head < end && (!unique(at, head) || inWord(head))) head += 1;
+      let tail = end - EDGE;
+      while (tail > head && (flat.indexOf(flat.slice(tail, end), head) !== tail || inWord(tail))) tail -= 1;
+      return { quote: tail - head > EDGE ? textOf(index, at, head) + ' […] ' + textOf(index, tail, end) : textOf(index, at, end) };
     };
     const clipboardText = () => {
-      const h1 = $('.doc-head h1') || $('h1');
+      const index = relocate();
       const file = location.protocol === 'file:' ? decodeURIComponent(location.pathname) : location.href.split('#')[0];
-      const out = ['Review Document: ' + (h1 ? h1.textContent.trim() : document.title), 'File: ' + file];
-      comments.forEach((c) => out.push('', '---', '', whereOf(c), '', fenced('Selected Text', c.text), '', fenced('User Comment', c.comment)));
-      return out.join('\n') + '\n';
+      const items = comments.map((c) => {
+        const hit = located.get(c.id);
+        const { quote, note } = hit ? quoteOf(index, hit) : { quote: c.text, note: `(no longer in document; was in ${whereOf(c)})` };
+        /* 评论里像引用的行转义，不会被当成下一条 */
+        return quote.replace(/^/gm, '> ') + '\n' + (note ? note + '\n' : '') + c.comment.replace(/^(\s*)>/gm, '$1\\>');
+      });
+      const quotes = items.join('\n');
+      const legend = [quotes.includes('⟦') && '⟦⟧ = selected text, rest is context', quotes.includes(' […] ') && '[…] = omitted'].filter(Boolean).join('; ');
+      return ['Review comments on ' + file + (legend ? '\n(' + legend + ')' : ''), ...items].join('\n\n') + '\n';
     };
 
     copyAll.addEventListener('click', async () => flashCopied(copyAll, await copyText(clipboardText()), T.cmCopyAll));
@@ -697,7 +855,7 @@
   }));
 
   const refresh = () => { markOverflow(); markTables(); };
-  const reindex = () => { annotate(); renumber(); refresh(); };
+  const reindex = () => { annotate(); renumber(); refresh(); refreshComments(); };
   let resizeTimer = 0;
   window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(refresh, 200); });
   window.addEventListener('load', refresh);
@@ -714,6 +872,6 @@
     if (frame) return;
     frame = requestAnimationFrame(() => { frame = 0; reindex(); });
   }) : null;
-  if (observer) observer.observe($('.main') || body || document.body, { childList: true, subtree: true });
+  if (observer) observer.observe(content || document.body, { childList: true, subtree: true });
   if (document.fonts?.ready) document.fonts.ready.then(() => { if (window.HtmlViewViz?.ready) return window.HtmlViewViz.ready(); }).then(reindex);
 })();
