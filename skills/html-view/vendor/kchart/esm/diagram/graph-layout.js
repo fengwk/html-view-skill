@@ -124,13 +124,68 @@ function orderBlocks(geometry, settle) {
 	}
 	return best;
 }
+function bendCount({ segments }) {
+	if (!segments?.length) return 0;
+	let bends = 0, previous = null;
+	for (const { p0, p1, kind } of segments) {
+		if (kind === "corner" || kind === "jump") continue;
+		const dx = Math.abs(p1.x - p0.x), dy = Math.abs(p1.y - p0.y);
+		if (dx + dy < .01) continue;
+		const axis = dx < .01 ? "y" : dy < .01 ? "x" : null;
+		if (!axis) continue;
+		if (previous && previous !== axis) bends += 1;
+		previous = axis;
+	}
+	return bends;
+}
+function totalRetreat(geometry) {
+	const d = geometry.direction;
+	const coord = (p) => d === "LR" ? p.x : d === "RL" ? -p.x : d === "BT" ? -p.y : p.y;
+	let sum = 0;
+	for (const e of geometry.edges) {
+		if (e.style === "invisible" || e.self || e.reversed || !e.segments?.length) continue;
+		if (e.start && e.end && coord(e.start) > coord(e.end) + 1) continue;
+		for (const s of e.segments) {
+			if (s.kind === "corner" || s.kind === "jump") continue;
+			sum += Math.max(0, coord(s.p0) - coord(s.p1));
+		}
+	}
+	return sum;
+}
+var BALANCE_MAX_NODES = ORDER_SEARCH_NODES;
+function balanceDecisions(source, options, base) {
+	if (source.type !== "flowchart" || source.variant === "agentflow" || source.subgraphs.length || source.nodes.length > BALANCE_MAX_NODES || source.nodes.some((n) => n.block)) return base;
+	const isDecision = (n) => n.kind === "choice" || ["diam", "choice"].includes(flowOutlineName(n.shape));
+	const forks = new Set(base.edges.filter((e) => !e.self && e.style !== "invisible" && bendCount(e) >= 2).map((e) => e.from));
+	if (!base.nodes.some((n) => forks.has(n.id) && isDecision(n) && base.edges.filter((e) => e.from === n.id && !e.reversed && !e.self && e.style !== "invisible").length === 2)) return base;
+	const moved = /* @__PURE__ */ new Set(), forkTargets = /* @__PURE__ */ new Set();
+	const state = {
+		moved,
+		forkTargets,
+		changed: false,
+		margin: Math.min(12, Math.max(0, (options.width ?? Infinity) - base.width))
+	};
+	const collapsed = collapseFrames(source);
+	const candidate = layoutCore({
+		...collapsed,
+		edges: collapsed.edges.map((e) => ({ ...e }))
+	}, options, state);
+	if (!state.changed || candidate.width > base.width + state.margin + .01 || candidate.height > base.height + 12 + .01) return base;
+	repairRoutes(candidate, /* @__PURE__ */ new Map(), {
+		moved,
+		forkTargets
+	});
+	const gains = candidate.edges.map((e, i) => bendCount(base.edges[i]) - bendCount(e));
+	const crossings = (g) => crossingCount(g) + g.edges.reduce((n, e) => n + e.segments.filter((s) => s.kind === "jump").length / 2, 0);
+	return gains.every((g) => g >= 0) && gains.some((g) => g > 0) && crossings(candidate) <= crossings(base) && totalRetreat(candidate) <= totalRetreat(base) + .01 ? candidate : base;
+}
 function layoutGraph(source, options = {}, info = {}) {
 	const settle = (hints) => {
 		const arranged = arrangeGraph(source, options, info, true, hints);
 		repairRoutes(arranged);
 		return arranged;
 	};
-	const geometry = source.type === "er" ? arrangeGraph(source, options, info) : orderBlocks(settle(null), settle);
+	const geometry = source.type === "er" ? arrangeGraph(source, options, info) : balanceDecisions(source, options, orderBlocks(settle(null), settle));
 	if (source.type !== "er") placeGraphLabels(geometry, options.measure ?? fallbackMeasure);
 	delete geometry.blocks;
 	if (source.type !== "er" && (source.nodes.length > 60 || geometry.width > (options.width ?? Infinity) * 2)) geometry.errors = [warning("LARGE_DIAGRAM", options.lang ?? info.lang, info.headerLine ?? 1, "图较大，可在框内滚动", "Large diagram; scroll within the frame", "考虑拆成多张图", "Consider splitting the diagram")];
@@ -364,7 +419,7 @@ function arrangeGraph(source, options, info, allowCompact = true, hints = null) 
 	}));
 	return result;
 }
-function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions } = {}) {
+function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions } = {}, movedForks = null) {
 	const direction = DIRECTIONS.includes(model.direction) ? model.direction : "TB";
 	const isLR = direction === "LR" || direction === "RL";
 	const clusters = /* @__PURE__ */ new Map();
@@ -1858,7 +1913,8 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 			if (!route.srcEnd.isFrame) pushMap(outRoutes, route.srcEnd.item, route);
 			if (!route.tgtEnd.isFrame) pushMap(inRoutes, route.tgtEnd.item, route);
 		}
-		const plainMids = (route) => route.mids.filter((item) => item.kind !== "label");
+		const spansRealRank = (route) => route.mids.some((item) => item.rank % 2 === 0);
+		const plainMids = (route) => spansRealRank(route) ? route.mids.filter((item) => item.kind !== "label") : [];
 		const adjacentX = (route, role) => {
 			const mids = plainMids(route);
 			if (role === "src") {
@@ -1868,6 +1924,80 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 			const mid = mids[mids.length - 1];
 			return mid ? mid.centerX : endCenterX(route.srcEnd);
 		};
+		if (movedForks) {
+			const bounds = realItems.map(tbRectOf);
+			let minX = Math.min(...bounds.map((r) => r.x));
+			let maxX = Math.max(...bounds.map((r) => r.x + r.w));
+			let budgetLeft = isLR ? 12 : movedForks.margin;
+			const canShiftNode = (nodeItem, sign, delta) => {
+				const interval = freeInterval(nodeItem);
+				const next = nodeItem.centerX + sign * delta;
+				if (sign < 0 ? next >= interval.min - .01 : next <= interval.max + .01) return true;
+				const row = rankItems.get(nodeItem.rank);
+				return !clusters.size && nodeItem === (sign < 0 ? row[0] : row.at(-1));
+			};
+			for (const [item, pair] of outRoutes) {
+				if (!isDiamondNode(item) || pair.length !== 2 || item.cluster !== root) continue;
+				const rect = tbRectOf(item), center = rect.x + rect.w / 2;
+				const [left, right] = pair.slice().sort((a, b) => endCenterX(a.tgtEnd) - endCenterX(b.tgtEnd));
+				if (endCenterX(left.tgtEnd) >= center || endCenterX(right.tgtEnd) <= center) continue;
+				for (const route of pair) {
+					const { tgtEnd: end } = route, child = end.item;
+					if (end.isFrame || child.cluster !== root || isDiamondNode(child) || child.node.block || spansRealRank(route) || inRoutes.get(child)?.length !== 1 || child.selfLoops.length) continue;
+					const sign = route === left ? -1 : 1;
+					const tip = center + sign * rect.w / 2;
+					const x = endCenterX(end), width = endRect(end).w;
+					const desired = tip + sign * MIN_STUB;
+					const lo = minX - budgetLeft, hi = maxX + budgetLeft;
+					const shift = sign * (clampTo(desired, lo + width / 2, hi - width / 2) - x);
+					if (sign * (desired - x) - shift > .3 * width) continue;
+					const insideSpan = x > rect.x + 16 && x < rect.x + rect.w - 16;
+					if (shift > .01) {
+						if (shift > width / 2 + 12) continue;
+						if (!canShiftNode(child, sign, shift)) continue;
+						const chain = [child];
+						let cur = child;
+						while (true) {
+							const outs = outRoutes.get(cur);
+							if (!outs || outs.length !== 1 || spansRealRank(outs[0])) break;
+							const nxt = outs[0].tgtEnd;
+							if (nxt.isFrame || nxt.item.cluster !== root || isDiamondNode(nxt.item) || nxt.item.node.block || inRoutes.get(nxt.item)?.length !== 1 || nxt.item.selfLoops.length) break;
+							if (Math.abs(nxt.item.centerX - cur.centerX) > 1) break;
+							if (!canShiftNode(nxt.item, sign, shift)) break;
+							chain.push(nxt.item);
+							cur = nxt.item;
+						}
+						let apply = chain.slice();
+						let nextMin = minX, nextMax = maxX, grow = Infinity;
+						while (apply.length) {
+							nextMin = minX;
+							nextMax = maxX;
+							for (const u of apply) {
+								const uw = tbRectOf(u).w, ux = u.centerX + sign * shift;
+								nextMin = Math.min(nextMin, ux - uw / 2);
+								nextMax = Math.max(nextMax, ux + uw / 2);
+							}
+							grow = minX - nextMin + (nextMax - maxX);
+							if (grow <= budgetLeft + .01) break;
+							apply.pop();
+						}
+						if (!apply.length) continue;
+						for (const u of apply) u.centerX += sign * shift;
+						minX = nextMin;
+						maxX = nextMax;
+						budgetLeft = Math.max(0, budgetLeft - grow);
+						movedForks.moved.add(apply.at(-1).id);
+						route.forkPort = desired;
+						movedForks.forkTargets.add(end.id);
+						movedForks.changed = true;
+					} else if (insideSpan) {
+						route.forkPort = sign * (desired - x) > 0 ? desired : x;
+						movedForks.forkTargets.add(end.id);
+						movedForks.changed = true;
+					}
+				}
+			}
+		}
 		const frameSideOf = (frameEnd, otherEnd) => {
 			if (otherEnd.rankBottom < frameEnd.rankTop) return "top";
 			if (otherEnd.rankTop > frameEnd.rankBottom) return "bottom";
@@ -1927,7 +2057,7 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 			} else if (isDiamondNode(src.item)) {
 				const rect = endRect(src);
 				const lane = endCenterX(tgt);
-				if (lane > rect.x + 16 && lane < rect.x + rect.w - 16) {
+				if (route.forkPort == null && lane > rect.x + 16 && lane < rect.x + rect.w - 16) {
 					src.side = "bottom";
 					src.hardCross = rect.x + rect.w / 2;
 					src.pref = adjacentX(route, "src");
@@ -1966,7 +2096,7 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 		for (const route of routes) {
 			if (route.kind !== "forward" || plainMids(route).length) continue;
 			if (!isFlowSide(route.srcEnd.side) && route.tgtEnd.side === "top" && route.tgtEnd.hardCross == null) {
-				route.tgtEnd.pref = stubLane(route.srcEnd);
+				route.tgtEnd.pref = route.forkPort ?? stubLane(route.srcEnd);
 				route.tgtEnd.outward = route.srcEnd.side === "left" ? -1 : 1;
 			}
 			if (!isFlowSide(route.tgtEnd.side) && route.srcEnd.side === "bottom") route.srcEnd.pref = stubLane(route.tgtEnd);
@@ -1983,6 +2113,91 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 				route.tgtEnd.hardCross = 0;
 				route.tgtEnd.pref = 0;
 			});
+		}
+		const BOX_FLANK_SHAPES = /* @__PURE__ */ new Set([
+			"rect",
+			"rounded",
+			"stadium",
+			"fr-rect",
+			"cyl",
+			"lin-cyl",
+			"h-cyl",
+			"div-rect",
+			"win-pane",
+			"lin-rect",
+			"st-rect",
+			"tag-rect",
+			"doc",
+			"docs",
+			"lin-doc",
+			"tag-doc",
+			"notch-rect",
+			"notch-pent",
+			"browser",
+			"console",
+			"datastore",
+			"folder",
+			"note",
+			"state",
+			"collapsed"
+		]);
+		if (model.type === "flowchart" && model.variant !== "agentflow") {
+			const backSidesByItem = /* @__PURE__ */ new Map();
+			const markBack = (item, side) => {
+				if (!item) return;
+				if (!backSidesByItem.has(item)) backSidesByItem.set(item, /* @__PURE__ */ new Set());
+				backSidesByItem.get(item).add(side);
+			};
+			for (const route of routes) {
+				if (route.kind !== "back") continue;
+				if (!route.srcEnd.isFrame) markBack(route.srcEnd.item, route.backSide);
+				if (!route.tgtEnd.isFrame) markBack(route.tgtEnd.item, route.backSide);
+			}
+			const claimedSpans = /* @__PURE__ */ new Map();
+			for (const [item, list] of outRoutes) {
+				if (list.length < 2 || item.node?.block || isDiamondNode(item)) continue;
+				const flowShape = flowOutlineName(item.node?.shape || "rect") || "rect";
+				if (!BOX_FLANK_SHAPES.has(flowShape) || shapeGlyphBox(flowShape, 1, 1, direction)) continue;
+				const rect = tbRectOf(item);
+				const busyBack = backSidesByItem.get(item);
+				const incoming = inRoutes.get(item) || [];
+				const spans = claimedSpans.get(item.rank) || [];
+				for (const side of ["left", "right"]) {
+					const sign = side === "left" ? -1 : 1;
+					if (side === "right" && item.selfLoops?.length) continue;
+					if (busyBack?.has(side)) continue;
+					if (incoming.some((r) => r.tgtEnd.side === side)) continue;
+					const flankX = side === "left" ? rect.x : rect.x + rect.w;
+					const eligible = list.filter((route) => {
+						if (route.srcEnd.isFrame || route.tgtEnd.isFrame || route.srcEnd.side !== "bottom" || route.tgtEnd.side !== "top" || spansRealRank(route) || route.srcEnd.item.cluster !== route.tgtEnd.item.cluster || inRoutes.get(route.tgtEnd.item)?.length !== 1) return false;
+						const tgtRect = tbRectOf(route.tgtEnd.item);
+						if (Math.max(rect.x + .2 * rect.w, tgtRect.x + .2 * tgtRect.w) <= Math.min(rect.x + .8 * rect.w, tgtRect.x + .8 * tgtRect.w)) return false;
+						return sign * (tgtRect.x + tgtRect.w / 2 - flankX) >= 8;
+					});
+					if (!eligible.length) continue;
+					eligible.sort((a, b) => sign * (endCenterX(b.tgtEnd) - endCenterX(a.tgtEnd)) || a.seq - b.seq);
+					const route = eligible[0];
+					const tgtX = endCenterX(route.tgtEnd);
+					if (list.some((other) => other !== route && sign * (adjacentX(other, "src") - tgtX) >= -4)) continue;
+					const lo = Math.min(flankX, tgtX), hi = Math.max(flankX, tgtX);
+					if (allItems.some((other) => {
+						if (other === item || other.rank !== item.rank) return false;
+						const r = tbRectOf(other);
+						return r.x < hi + 8 && r.x + r.w > lo - 8;
+					})) continue;
+					if (spans.some((s) => s.lo < hi + 8 && s.hi > lo - 8)) continue;
+					route.srcEnd.side = side;
+					route.srcEnd.hardCross = 0;
+					route.srcEnd.pref = 0;
+					route.tgtEnd.pref = tgtX;
+					route.lateralElbow = true;
+					spans.push({
+						lo,
+						hi
+					});
+				}
+				if (spans.length) claimedSpans.set(item.rank, spans);
+			}
 		}
 		/** 端口优先级：数字越小越该保住自己的车道。 */
 		const portPriority = (route, end) => {
@@ -2056,12 +2271,29 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 			const flowSide = isFlowSide(side);
 			const len = flowSide ? rect.w : rect.h;
 			const margin = list[0].isFrame ? 12 : 0;
-			const half = Math.max(0, Math.min((flowSide ? .3 : .4) * len, len / 2 - margin));
+			const ownerItem = !list[0].isFrame ? list[0].end?.item || list[0].loop?.item : null;
+			const diamond = isDiamondNode(ownerItem);
+			let half = Math.max(0, Math.min((flowSide ? .3 : .4) * len, len / 2 - margin));
 			const center = flowSide ? rect.x + rect.w / 2 : 0;
-			const min = center - half;
-			const max = center + half;
+			let min = center - half;
+			let max = center + half;
+			if (diamond) {
+				const keyOf = (s) => `N${list[0].id}|${s}`;
+				if (flowSide) {
+					const leftSpread = (groups.get(keyOf("left"))?.length || 0) > 1;
+					const rightSpread = (groups.get(keyOf("right"))?.length || 0) > 1;
+					if (leftSpread) min = Math.max(min, center - .2 * len);
+					if (rightSpread) max = Math.min(max, center + .2 * len);
+					half = Math.min(center - min, max - center);
+				} else {
+					const topSpread = (groups.get(keyOf("top"))?.length || 0) > 1;
+					const botSpread = (groups.get(keyOf("bottom"))?.length || 0) > 1;
+					if (topSpread) min = Math.max(min, -.2 * len);
+					if (botSpread) max = Math.min(max, .2 * len);
+				}
+			}
 			const n = list.length;
-			const gap = n > 1 ? Math.min(PORT_GAP, 2 * half / Math.max(1, n - 1)) : PORT_GAP;
+			const gap = n > 1 ? Math.min(PORT_GAP, (max - min) / Math.max(1, n - 1)) : PORT_GAP;
 			const items = list.map((request) => ({
 				request,
 				fixed: request.end && request.end.hardCross != null ? request.end.hardCross : null,
@@ -2153,6 +2385,13 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 				});
 			}
 			if (!flowSide && n > 1) {
+				const directed = items.filter((item) => item.fixed == null && heading(item) !== 0);
+				if (directed.length >= 2 && directed.some((a) => directed.some((b) => heading(a) < heading(b) && a.pos > b.pos + .01))) {
+					const slots = directed.map((item) => item.pos).sort((a, b) => a - b);
+					directed.slice().sort((a, b) => heading(a) - heading(b) || a.want - b.want || a.request.seq - b.request.seq).forEach((item, index) => {
+						item.pos = slots[index];
+					});
+				}
 				const sideX = side === "left" ? rect.x : rect.x + rect.w;
 				const laneOf = (item) => {
 					const { route, end, loop } = item.request;
@@ -2236,9 +2475,50 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 				}
 			}
 		};
+		if (model.type === "flowchart" && model.variant !== "agentflow") {
+			const outerClear = (item, side) => {
+				if (!item || item.cluster !== root) return false;
+				const sign = side === "left" ? -1 : 1;
+				if (allItems.some((other) => other !== item && other.rank === item.rank && sign * (anchorX(other) - anchorX(item)) > 0)) return false;
+				for (const cluster of clusters.values()) if (cluster.topRank <= item.rank && cluster.bottomRank >= item.rank) {
+					const fr = frameRectOf(cluster);
+					if (fr && sign * (fr.x + fr.w / 2 - anchorX(item)) > 0) return false;
+				}
+				return true;
+			};
+			for (const list of groups.values()) {
+				if (list[0].isFrame || isFlowSide(list[0].side)) continue;
+				const incoming = list.find((r) => r.route?.kind === "back" && r.end === r.route.tgtEnd);
+				if (!incoming) continue;
+				const { end, rect, side, route } = incoming;
+				if (route.srcEnd.isFrame || !outerClear(end.item, side)) continue;
+				if (list.length === 1) {
+					route.outerArrival = true;
+					route.outerDeparture = groups.get(`N${route.srcEnd.id}|${side}`)?.length === 1 && outerClear(route.srcEnd.item, side);
+				} else if (list.length === 2) {
+					if (!list.find((r) => r.route?.kind === "forward" && r.end === r.route.srcEnd) || rect.h * .4 < PORT_GAP) continue;
+					const diamond = isDiamondNode(end.item);
+					const topGroup = groups.get(`N${end.id}|top`) || [];
+					if (diamond ? topGroup.length > 1 : rect.h / 2 - PORT_GAP < 9) continue;
+					end.hardCross = -16;
+					route.outerArrival = true;
+					route.outerDeparture = groups.get(`N${route.srcEnd.id}|${side}`)?.length === 1 && outerClear(route.srcEnd.item, side);
+				}
+			}
+		}
 		for (const list of groups.values()) placeSide(list);
+		const laneConflict = (self, x, loRank, hiRank) => routes.some((other) => {
+			if (other === self || other.kind !== "forward" || !other.lanes.length) return false;
+			if (other.srcEnd.rankBottom >= hiRank || other.tgtEnd.rankTop <= loRank) return false;
+			for (let i = 0; i < other.lanes.length; i += 1) {
+				if (Math.abs(other.lanes[i] - x) >= 5) continue;
+				if (i === 0 && !isFlowSide(other.srcEnd.side) && other.lanes.length > 1 && Math.abs(other.lanes[0] - other.lanes[1]) >= .01 && other.srcEnd.rankBottom < loRank) continue;
+				return true;
+			}
+			return false;
+		});
 		const JOG_MIN = 16.5;
-		const relocate = (end, value) => {
+		const canRelocate = (end, value) => {
 			const slot = endSlots.get(end);
 			if (!slot || end.isFrame || end.hardCross != null || !isFlowSide(end.side)) return false;
 			if (!Number.isFinite(value) || value < slot.min - .01 || value > slot.max + .01) return false;
@@ -2247,13 +2527,46 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 				if (Math.abs(other.pos - value) < slot.gap - .01) return false;
 				if (other.want < slot.item.want - .5 && other.pos > value || other.want > slot.item.want + .5 && other.pos < value) return false;
 			}
-			slot.item.pos = value;
+			return true;
+		};
+		const relocate = (end, value) => {
+			if (!canRelocate(end, value)) return false;
+			endSlots.get(end).item.pos = value;
 			end.pos = value;
 			return true;
 		};
 		const straighten = (route) => {
 			if (route.kind !== "forward" || route.lanes.length < 2) return false;
 			const last = route.lanes.length - 1;
+			if (route.lanes.length === 2 && isFlowSide(route.srcEnd.side) && isFlowSide(route.tgtEnd.side)) {
+				const a = route.lanes[0], b = route.lanes[1];
+				if (Math.abs(a - b) < .01) return false;
+				const cSrc = endCenterX(route.srcEnd), cTgt = endCenterX(route.tgtEnd);
+				for (const x of [
+					cTgt,
+					cSrc,
+					(cSrc + cTgt) / 2
+				]) if (canRelocate(route.srcEnd, x) && canRelocate(route.tgtEnd, x) && !laneConflict(route, x, route.srcEnd.rankBottom, route.tgtEnd.rankTop)) {
+					relocate(route.srcEnd, x);
+					relocate(route.tgtEnd, x);
+					route.lanes[0] = route.lanes[1] = x;
+					return true;
+				}
+				if (!laneConflict(route, b, route.srcEnd.rankBottom, route.tgtEnd.rankTop) && relocate(route.srcEnd, b)) {
+					route.lanes[0] = b;
+					return true;
+				}
+				if (!laneConflict(route, a, route.srcEnd.rankBottom, route.tgtEnd.rankTop) && relocate(route.tgtEnd, a)) {
+					route.lanes[1] = a;
+					return true;
+				}
+				const delta = b - a;
+				if (Math.abs(delta) < 16.49) {
+					if (relocate(route.srcEnd, a - Math.sign(delta) * (JOG_MIN - Math.abs(delta)))) return true;
+					if (relocate(route.tgtEnd, b + Math.sign(delta) * (JOG_MIN - Math.abs(delta)))) return true;
+				}
+				return false;
+			}
 			const pairs = [{
 				end: route.srcEnd,
 				lane: route.lanes[1],
@@ -2344,12 +2657,14 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 			}
 			return false;
 		};
-		for (const route of routes) if (route.kind === "forward") route.stops = [
-			{ end: route.srcEnd },
-			...route.mids.filter((item) => item.kind !== "label" || needsLabelLane(route, item)).map((item) => ({ mid: item })),
-			{ end: route.tgtEnd }
-		];
-		else {
+		for (const route of routes) if (route.kind === "forward") {
+			const skipOddDummy = !routes.some((other) => other !== route && other.lowEnd.id === route.lowEnd.id && other.highEnd.id === route.highEnd.id) && !spansRealRank(route);
+			route.stops = [
+				{ end: route.srcEnd },
+				...route.mids.filter((item) => item.kind === "label" ? needsLabelLane(route, item) : !(skipOddDummy && item.rank % 2 === 1)).map((item) => ({ mid: item })),
+				{ end: route.tgtEnd }
+			];
+		} else {
 			route.channelX = channelFor(route);
 			route.stops = [
 				{ end: route.srcEnd },
@@ -2364,25 +2679,30 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 					if (stop.mid) return stop.mid.centerX;
 					return stop.channel;
 				});
+				if (route.outerDeparture) route.lanes[0] = route.channelX;
+				if (route.outerArrival) route.lanes[route.lanes.length - 1] = route.channelX;
+			}
+			for (const route of routes) {
 				if (route.kind === "forward" && route.lanes.length === 2 && !isFlowSide(route.srcEnd.side) && !isFlowSide(route.tgtEnd.side)) {
 					const [a, b] = route.lanes;
 					if ((route.srcEnd.side === "right" ? b > a : b < a) && Math.abs(a - b) < PORT_GAP) route.lanes[0] = b;
 				}
-				if (route.kind === "forward" && route.lanes.length === 2 && !isFlowSide(route.srcEnd.side) && isFlowSide(route.tgtEnd.side) && !route.srcEnd.isFrame) {
+				const alignedLabel = route.stops[1]?.mid?.kind === "label" && route.lanes.slice(1).every((x) => Math.abs(x - route.lanes[1]) < .01);
+				const unbounded = route.tgtEnd.side === "top" && !route.tgtEnd.isFrame && isDiamondNode(route.tgtEnd.item) || Boolean(route.lateralElbow);
+				if (route.kind === "forward" && (route.lanes.length === 2 || alignedLabel && (unbounded || Math.abs(route.lanes[0] - route.lanes[1]) <= 32)) && !isFlowSide(route.srcEnd.side) && isFlowSide(route.tgtEnd.side) && !route.srcEnd.isFrame) {
 					const [a, b] = route.lanes;
 					const outward = route.srcEnd.side === "right" ? b > a : b < a;
 					const lo = Math.min(a, b);
 					const hi = Math.max(a, b);
-					const vertex = route.tgtEnd.side === "top" && !route.tgtEnd.isFrame && isDiamondNode(route.tgtEnd.item);
-					const blocked = (vertex ? allItems : realItems).some((item) => {
+					const blocked = (unbounded ? allItems : realItems).some((item) => {
 						if (item === route.srcEnd.item || item.rank !== route.srcEnd.item.rank) return false;
 						const rect = tbRectOf(item);
 						return rect.x < hi + 8 && rect.x + rect.w > lo - 8;
-					});
-					if (outward && (hi - lo <= 32 || vertex) && !blocked) route.lanes[0] = b;
+					}) || laneConflict(route, b, route.srcEnd.rankBottom, route.tgtEnd.rankTop);
+					if (outward && (hi - lo <= 32 || unbounded) && !blocked) route.lanes[0] = b;
 					const sign = route.srcEnd.side === "right" ? 1 : -1;
 					const vertexX = a - sign * SIDE_STUB;
-					if (!outward && (b - vertexX) * sign >= 3.99) route.lanes[0] = b;
+					if (!outward && (b - vertexX) * sign >= 3.99 && !laneConflict(route, b, route.srcEnd.rankBottom, route.tgtEnd.rankTop)) route.lanes[0] = b;
 				}
 				if (route.kind === "forward" && route.lanes.length >= 2 && isFlowSide(route.srcEnd.side) && !isFlowSide(route.tgtEnd.side) && !route.tgtEnd.isFrame) {
 					const last = route.lanes.length - 1;
@@ -2432,13 +2752,32 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 		}
 		if (model.type === "flowchart" && model.variant !== "agentflow") for (const route of routes) {
 			const { srcEnd, tgtEnd, lanes } = route;
-			if (route.kind !== "forward" || lanes.length !== 2 || srcEnd.isFrame || tgtEnd.isFrame || srcEnd.side !== "bottom" || tgtEnd.side !== "top" || plainMids(route).length || srcEnd.item.cluster !== tgtEnd.item.cluster || Math.abs(lanes[0] - lanes[1]) < 24) continue;
+			if (route.kind !== "forward" || lanes.length !== 2 || srcEnd.isFrame || tgtEnd.isFrame || srcEnd.side !== "bottom" || spansRealRank(route) || srcEnd.item.cluster !== tgtEnd.item.cluster) continue;
+			if (!isFlowSide(tgtEnd.side)) {
+				if (Math.abs(lanes[0] - lanes[1]) >= .01 || srcEnd.hardCross != null || srcEnd.item.node.block || srcEnd.outward || endSlots.get(srcEnd).items.length !== 1) continue;
+				const target = endCenterX(srcEnd);
+				const stub = laneXOfEnd(tgtEnd);
+				const outward = tgtEnd.side === "right" ? target > stub : target < stub;
+				const lo = Math.min(target, stub), hi = Math.max(target, stub);
+				const blocked = allItems.some((item) => {
+					if (item === tgtEnd.item || item.rank !== tgtEnd.item.rank) return false;
+					const rect = tbRectOf(item);
+					return rect.x < hi + 8 && rect.x + rect.w > lo - 8;
+				}) || laneConflict(route, target, srcEnd.rankBottom, tgtEnd.rankTop);
+				if (outward && !blocked && relocate(srcEnd, target)) lanes[0] = lanes[1] = target;
+				continue;
+			}
+			if (tgtEnd.side !== "top") continue;
+			const r0 = tbRectOf(srcEnd.item), r1 = tbRectOf(tgtEnd.item);
+			const c0 = r0.x + r0.w / 2, c1 = r1.x + r1.w / 2;
+			if (Math.abs(lanes[0] - lanes[1]) < 24 && (c0 >= r1.x + 6 && c0 <= r1.x + r1.w - 6 || c1 >= r0.x + 6 && c1 <= r0.x + r0.w - 6)) continue;
 			for (const [i, end] of [srcEnd, tgtEnd].entries()) {
 				if (end.hardCross != null || end.item.node.block || end.outward) continue;
 				if (endSlots.get(end).items.length !== 1) continue;
 				const target = endCenterX(end);
 				const delta = lanes[1 - i] - target;
-				if (Math.abs(delta) < JOG_MIN || delta * (lanes[1 - i] - end.pos) <= 0 || Math.abs(target - end.pos) > 32) continue;
+				if (Math.abs(delta) < JOG_MIN || delta * (lanes[1 - i] - end.pos) <= 0) continue;
+				if (laneConflict(route, target, srcEnd.rankBottom, tgtEnd.rankTop)) continue;
 				if (relocate(end, target)) lanes[i] = target;
 			}
 		}
@@ -2462,6 +2801,12 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 			}
 			return stop.mid.rank;
 		};
+		const lowerGapTargets = /* @__PURE__ */ new Set();
+		for (const route of routes) {
+			if (route.kind !== "forward" || route.tgtEnd.isFrame || route.lanes.length < 3) continue;
+			const last = route.lanes.length - 1;
+			if (Math.abs(route.lanes[last] - route.lanes[last - 1]) >= .01 && gapBelow(route, route.stops[last - 1]) === route.tgtEnd.rankTop - 1) lowerGapTargets.add(route.tgtEnd.item);
+		}
 		for (const route of routes) {
 			route.tracks = [];
 			if (route.kind === "forward") for (let i = 0; i + 1 < route.lanes.length; i += 1) {
@@ -2469,19 +2814,27 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 					route.tracks.push(null);
 					continue;
 				}
-				route.tracks.push(trackAt(gapBelow(route, route.stops[i]), route, i));
+				let gap = gapBelow(route, route.stops[i]);
+				if (route.lanes.length === 2 && !route.srcEnd.isFrame && !route.tgtEnd.isFrame && route.tgtEnd.rankTop - route.srcEnd.rankBottom === 2) {
+					const inCount = inRoutes.get(route.tgtEnd.item)?.length || 0;
+					const outCount = outRoutes.get(route.srcEnd.item)?.length || 0;
+					if (inCount > outCount || inCount > 1 && outCount <= inCount && lowerGapTargets.has(route.tgtEnd.item)) gap = route.tgtEnd.rankTop - 1;
+				}
+				route.tracks.push(trackAt(gap, route, i));
 			}
 			else {
 				const srcGap = route.srcEnd.rankTop - 1;
 				const tgtGap = route.tgtEnd.rankBottom;
-				let srcTrack;
-				let tgtTrack;
+				const needSrc = Math.abs(route.lanes[1] - route.lanes[0]) >= .01;
+				const needTgt = Math.abs(route.lanes[2] - route.lanes[1]) >= .01;
+				let srcTrack = null;
+				let tgtTrack = null;
 				if (srcGap === tgtGap) {
-					tgtTrack = trackAt(tgtGap, route, 1);
-					srcTrack = trackAt(srcGap, route, 0);
+					if (needTgt) tgtTrack = trackAt(tgtGap, route, 1);
+					if (needSrc) srcTrack = trackAt(srcGap, route, 0);
 				} else {
-					srcTrack = trackAt(srcGap, route, 0);
-					tgtTrack = trackAt(tgtGap, route, 1);
+					if (needSrc) srcTrack = trackAt(srcGap, route, 0);
+					if (needTgt) tgtTrack = trackAt(tgtGap, route, 1);
 				}
 				route.tracks = [srcTrack, tgtTrack];
 				if (srcGap === tgtGap && srcTrack && tgtTrack) srcTrack.after = tgtTrack;
@@ -2515,7 +2868,11 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 				};
 			});
 			const inside = (x, shape) => x > shape.lo + .5 && x < shape.hi - .5;
-			const cost = shapes.map((a) => shapes.map((b) => a === b ? 0 : Number(inside(b.up, a)) + Number(inside(a.down, b))));
+			const legOverlap = (a, b) => {
+				const d = Math.abs(a.down - b.up);
+				return d < 1.05 ? 3 : d < 4.5 ? 2 : 0;
+			};
+			const cost = shapes.map((a) => shapes.map((b) => a === b ? 0 : Number(inside(b.up, a)) + Number(inside(a.down, b)) + legOverlap(a, b)));
 			const position = new Map(list.map((track, index) => [track, index]));
 			const must = list.map((track) => track.after && position.has(track.after) ? position.get(track.after) : -1);
 			const total = (order) => order.reduce((sum, a, i) => sum + order.slice(i + 1).reduce((acc, b) => acc + cost[a][b], 0), 0);

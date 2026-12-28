@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.1
+
+### Fixed
+
+- **Flowchart routing & port geometry**: Eliminated arrowhead collisions across multi-in diamonds, mixed labelled/unlabelled fan-in targets, retry loops, and repaired hooks by enforcing adjacent-slope port separation on diamonds, heading-monotonic non-flow side port ordering, and universal `portGuard` spacing during orthogonal route repair.
+- **Native lateral L-exits & straight alignment**: Replaced post-hoc sharp corner elbow patching with native rounded lateral exits in `graph-layout.js` for box-flank shapes (excluding non-box glyphs, self-loop sides, and overlapping straight targets), fixed ping-pong straightening on two-lane flow-to-flow routes, and removed the 32 px single-port centering cliff.
+- **Decision balance, fan-in grouping & retry back-edges**: Fixed adjacent-rank unlabelled decision balancing (`spansRealRank`), generalized retry back-edges to multi-step cycles while eliminating phantom tracks on single outer return corridors, grouped adjacent-rank fan-in tracks into the lower gap for crossing-free ordering, and added vertical-leg overlap penalties in `orderTracks` to resolve cross-layer collinearity natively without retreats.
+- **Large-graph consistency & performance**: Removed the 30-node overlap routing cliff with consistent staged bounded separation and AABB segment indexing inside orthogonal shortest-path search, improving both geometry quality and render speed on dense 30–100+ node graphs.
+- **Label placement**: Penalized corner overhang in `placeGraphLabels` so edge labels stay inside straight runs rather than extending past 90° turns.
+
 ## 0.5.0
 
 ### Added

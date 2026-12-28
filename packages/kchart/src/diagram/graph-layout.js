@@ -107,6 +107,60 @@ function orderBlocks(geometry, settle) {
   return best;
 }
 
+// Count true orthogonal direction changes; ignore corner/jump arcs and zero-length stubs.
+function bendCount({ segments }) {
+  if (!segments?.length) return 0;
+  let bends = 0, previous = null;
+  for (const { p0, p1, kind } of segments) {
+    if (kind === 'corner' || kind === 'jump') continue;
+    const dx = Math.abs(p1.x - p0.x), dy = Math.abs(p1.y - p0.y);
+    if (dx + dy < 0.01) continue;
+    const axis = dx < 0.01 ? 'y' : dy < 0.01 ? 'x' : null;
+    if (!axis) continue;
+    if (previous && previous !== axis) bends += 1;
+    previous = axis;
+  }
+  return bends;
+}
+
+function totalRetreat(geometry) {
+  const d = geometry.direction;
+  const coord = p => (d === 'LR' ? p.x : d === 'RL' ? -p.x : d === 'BT' ? -p.y : p.y);
+  let sum = 0;
+  for (const e of geometry.edges) {
+    if (e.style === 'invisible' || e.self || e.reversed || !e.segments?.length) continue;
+    if (e.start && e.end && coord(e.start) > coord(e.end) + 1) continue;
+    for (const s of e.segments) {
+      if (s.kind === 'corner' || s.kind === 'jump') continue;
+      sum += Math.max(0, coord(s.p0) - coord(s.p1));
+    }
+  }
+  return sum;
+}
+
+// At most one extra layout. Frame and custom-card geometry belongs to other
+// layout passes, so only try moving branches of small, plain flowcharts.
+const BALANCE_MAX_NODES = ORDER_SEARCH_NODES;
+function balanceDecisions(source, options, base) {
+  if (source.type !== 'flowchart' || source.variant === 'agentflow' || source.subgraphs.length ||
+      source.nodes.length > BALANCE_MAX_NODES || source.nodes.some(n => n.block)) return base;
+  const isDecision = n => n.kind === 'choice' || ['diam', 'choice'].includes(flowOutlineName(n.shape));
+  const forks = new Set(base.edges.filter(e => !e.self && e.style !== 'invisible' && bendCount(e) >= 2).map(e => e.from));
+  if (!base.nodes.some(n => forks.has(n.id) && isDecision(n) &&
+    base.edges.filter(e => e.from === n.id && !e.reversed && !e.self && e.style !== 'invisible').length === 2)) return base;
+  const moved = new Set(), forkTargets = new Set();
+  const state = { moved, forkTargets, changed: false, margin: Math.min(TRACK_GAP, Math.max(0, (options.width ?? Infinity) - base.width)) };
+  const collapsed = collapseFrames(source);
+  const candidate = layoutCore({ ...collapsed, edges: collapsed.edges.map(e => ({ ...e })) }, options, state);
+  if (!state.changed || candidate.width > base.width + state.margin + 0.01 || candidate.height > base.height + TRACK_GAP + 0.01) return base;
+  repairRoutes(candidate, new Map(), { moved, forkTargets });
+  const gains = candidate.edges.map((e, i) => bendCount(base.edges[i]) - bendCount(e));
+  const crossings = g => crossingCount(g) + g.edges.reduce((n, e) => n + e.segments.filter(s => s.kind === 'jump').length / 2, 0);
+  return gains.every(g => g >= 0) && gains.some(g => g > 0)
+    && crossings(candidate) <= crossings(base)
+    && totalRetreat(candidate) <= totalRetreat(base) + 0.01 ? candidate : base;
+}
+
 // A closed frame can be laid out in its own direction without rotating its labels or shapes.
 // The parent router sees its entire bounding box; only edges addressed to the frame can enter.
 function layoutGraph(source, options = {}, info = {}) {
@@ -115,7 +169,8 @@ function layoutGraph(source, options = {}, info = {}) {
     repairRoutes(arranged);
     return arranged;
   };
-  const geometry = source.type === 'er' ? arrangeGraph(source, options, info) : orderBlocks(settle(null), settle);
+  const geometry = source.type === 'er' ? arrangeGraph(source, options, info)
+    : balanceDecisions(source, options, orderBlocks(settle(null), settle));
   if (source.type !== 'er') placeGraphLabels(geometry, options.measure ?? fallbackMeasure);
   delete geometry.blocks;
   if (source.type !== 'er' && (source.nodes.length > 60 || geometry.width > (options.width ?? Infinity) * 2)) {
@@ -282,7 +337,7 @@ function arrangeGraph(source, options, info, allowCompact = true, hints = null) 
   return result;
 }
 
-function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions } = {}) {
+function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions } = {}, movedForks = null) {
   const direction = DIRECTIONS.includes(model.direction) ? model.direction : 'TB';
   const isLR = direction === 'LR' || direction === 'RL';
   const clusters = new Map();
@@ -1937,7 +1992,10 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
       if (!route.srcEnd.isFrame) pushMap(outRoutes, route.srcEnd.item, route);
       if (!route.tgtEnd.isFrame) pushMap(inRoutes, route.tgtEnd.item, route);
     }
-    const plainMids = (route) => route.mids.filter((item) => item.kind !== 'label');
+    // Real nodes live strictly on even ranks; an adjacent-rank edge has only an odd-rank
+    // placeholder (label or 4px dummy) and no real intermediate ranks.
+    const spansRealRank = (route) => route.mids.some((item) => item.rank % 2 === 0);
+    const plainMids = (route) => (spansRealRank(route) ? route.mids.filter((item) => item.kind !== 'label') : []);
     // 判断出口看的是“真正的下一站”：标签层紧贴菱形，不能拿标签的位置决定走顶点还是走侧顶点
     const adjacentX = (route, role) => {
       const mids = plainMids(route);
@@ -1948,6 +2006,87 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
       const mid = mids[mids.length - 1];
       return mid ? mid.centerX : endCenterX(route.srcEnd);
     };
+    // For a fork with a destination on either side, try both side tips before
+    // fixing ports. Track a shared width budget across both sides and slide
+    // aligned single-in-degree continuations with the branch when they fit.
+    if (movedForks) {
+      const bounds = realItems.map(tbRectOf);
+      let minX = Math.min(...bounds.map(r => r.x));
+      let maxX = Math.max(...bounds.map(r => r.x + r.w));
+      let budgetLeft = isLR ? TRACK_GAP : movedForks.margin;
+      const canShiftNode = (nodeItem, sign, delta) => {
+        const interval = freeInterval(nodeItem);
+        const next = nodeItem.centerX + sign * delta;
+        if (sign < 0 ? next >= interval.min - 0.01 : next <= interval.max + 0.01) return true;
+        const row = rankItems.get(nodeItem.rank);
+        return !clusters.size && nodeItem === (sign < 0 ? row[0] : row.at(-1));
+      };
+      for (const [item, pair] of outRoutes) {
+        if (!isDiamondNode(item) || pair.length !== 2 || item.cluster !== root) continue;
+        const rect = tbRectOf(item), center = rect.x + rect.w / 2;
+        const [left, right] = pair.slice().sort((a, b) => endCenterX(a.tgtEnd) - endCenterX(b.tgtEnd));
+        if (endCenterX(left.tgtEnd) >= center || endCenterX(right.tgtEnd) <= center) continue;
+        for (const route of pair) {
+          const { tgtEnd: end } = route, child = end.item;
+          if (end.isFrame || child.cluster !== root || isDiamondNode(child) || child.node.block
+            || spansRealRank(route) || inRoutes.get(child)?.length !== 1 || child.selfLoops.length) continue;
+          const sign = route === left ? -1 : 1;
+          const tip = center + sign * rect.w / 2;
+          const x = endCenterX(end), width = endRect(end).w;
+          const desired = tip + sign * MIN_STUB;
+          const lo = minX - budgetLeft, hi = maxX + budgetLeft;
+          const shift = sign * (clampTo(desired, lo + width / 2, hi - width / 2) - x);
+          if (sign * (desired - x) - shift > .3 * width) continue;
+          const insideSpan = x > rect.x + 16 && x < rect.x + rect.w - 16;
+          if (shift > 0.01) {
+            if (shift > width / 2 + TRACK_GAP) continue;
+            if (!canShiftNode(child, sign, shift)) continue;
+            // Collect an aligned single-in-degree continuation chain to keep it straight.
+            const chain = [child];
+            let cur = child;
+            while (true) {
+              const outs = outRoutes.get(cur);
+              if (!outs || outs.length !== 1 || spansRealRank(outs[0])) break;
+              const nxt = outs[0].tgtEnd;
+              if (nxt.isFrame || nxt.item.cluster !== root || isDiamondNode(nxt.item) || nxt.item.node.block
+                || inRoutes.get(nxt.item)?.length !== 1 || nxt.item.selfLoops.length) break;
+              if (Math.abs(nxt.item.centerX - cur.centerX) > 1) break;
+              if (!canShiftNode(nxt.item, sign, shift)) break;
+              chain.push(nxt.item);
+              cur = nxt.item;
+            }
+            // Trim tail if shifting the whole chain would exceed the shared width budget.
+            let apply = chain.slice();
+            let nextMin = minX, nextMax = maxX, grow = Infinity;
+            while (apply.length) {
+              nextMin = minX;
+              nextMax = maxX;
+              for (const u of apply) {
+                const uw = tbRectOf(u).w, ux = u.centerX + sign * shift;
+                nextMin = Math.min(nextMin, ux - uw / 2);
+                nextMax = Math.max(nextMax, ux + uw / 2);
+              }
+              grow = (minX - nextMin) + (nextMax - maxX);
+              if (grow <= budgetLeft + 0.01) break;
+              apply.pop();
+            }
+            if (!apply.length) continue;
+            for (const u of apply) u.centerX += sign * shift;
+            minX = nextMin;
+            maxX = nextMax;
+            budgetLeft = Math.max(0, budgetLeft - grow);
+            movedForks.moved.add(apply.at(-1).id);
+            route.forkPort = desired;
+            movedForks.forkTargets.add(end.id);
+            movedForks.changed = true;
+          } else if (insideSpan) {
+            route.forkPort = sign * (desired - x) > 0 ? desired : x;
+            movedForks.forkTargets.add(end.id);
+            movedForks.changed = true;
+          }
+        }
+      }
+    }
     // R3：菱形 / choice 只有一条出线走上下顶点，其余从左右顶点水平出线
     const pickMain = (list, role, cx) => {
       let best = null;
@@ -2014,7 +2153,7 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
         // 否则走朝向目标的那一侧顶点，避免先往外探出再折回来（U 形）。
         const rect = endRect(src);
         const lane = endCenterX(tgt);
-        if (lane > rect.x + 16 && lane < rect.x + rect.w - 16) {
+        if (route.forkPort == null && lane > rect.x + 16 && lane < rect.x + rect.w - 16) {
           src.side = 'bottom';
           src.hardCross = rect.x + rect.w / 2;
           // 几条线争同一个顶点时都会让出它，改按各自的去向排序；都退回中点就分不出左右，会互相横穿。
@@ -2060,7 +2199,7 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
     for (const route of routes) {
       if (route.kind !== 'forward' || plainMids(route).length) continue;
       if (!isFlowSide(route.srcEnd.side) && route.tgtEnd.side === 'top' && route.tgtEnd.hardCross == null) {
-        route.tgtEnd.pref = stubLane(route.srcEnd);
+        route.tgtEnd.pref = route.forkPort ?? stubLane(route.srcEnd);
         // 短头指向外侧：端口被邻居占位时优先继续往外让，而不是折回到判断框一侧。
         route.tgtEnd.outward = route.srcEnd.side === 'left' ? -1 : 1;
       }
@@ -2085,6 +2224,78 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
         route.tgtEnd.hardCross = 0;
         route.tgtEnd.pref = 0;
       });
+    }
+
+    // Box-flank native L-exit: when a flat-sided flowchart box branches to an
+    // unobstructed outermost adjacent-rank child beyond its flank, exit cleanly
+    // from that flank with one native rounded elbow instead of a 2-bend bus.
+    const BOX_FLANK_SHAPES = new Set([
+      'rect', 'rounded', 'stadium', 'fr-rect', 'cyl', 'lin-cyl', 'h-cyl',
+      'div-rect', 'win-pane', 'lin-rect', 'st-rect', 'tag-rect', 'doc', 'docs',
+      'lin-doc', 'tag-doc', 'notch-rect', 'notch-pent', 'browser', 'console',
+      'datastore', 'folder', 'note', 'state', 'collapsed',
+    ]);
+    if (model.type === 'flowchart' && model.variant !== 'agentflow') {
+      const backSidesByItem = new Map();
+      const markBack = (item, side) => {
+        if (!item) return;
+        if (!backSidesByItem.has(item)) backSidesByItem.set(item, new Set());
+        backSidesByItem.get(item).add(side);
+      };
+      for (const route of routes) {
+        if (route.kind !== 'back') continue;
+        if (!route.srcEnd.isFrame) markBack(route.srcEnd.item, route.backSide);
+        if (!route.tgtEnd.isFrame) markBack(route.tgtEnd.item, route.backSide);
+      }
+      const claimedSpans = new Map();
+      for (const [item, list] of outRoutes) {
+        if (list.length < 2 || item.node?.block || isDiamondNode(item)) continue;
+        const flowShape = flowOutlineName(item.node?.shape || 'rect') || 'rect';
+        if (!BOX_FLANK_SHAPES.has(flowShape) || shapeGlyphBox(flowShape, 1, 1, direction)) continue;
+        const rect = tbRectOf(item);
+        const busyBack = backSidesByItem.get(item);
+        const incoming = inRoutes.get(item) || [];
+        const spans = claimedSpans.get(item.rank) || [];
+        for (const side of ['left', 'right']) {
+          const sign = side === 'left' ? -1 : 1;
+          if (side === 'right' && item.selfLoops?.length) continue;
+          if (busyBack?.has(side)) continue;
+          if (incoming.some((r) => r.tgtEnd.side === side)) continue;
+          const flankX = side === 'left' ? rect.x : rect.x + rect.w;
+          const eligible = list.filter((route) => {
+            if (route.srcEnd.isFrame || route.tgtEnd.isFrame
+              || route.srcEnd.side !== 'bottom' || route.tgtEnd.side !== 'top'
+              || spansRealRank(route) || route.srcEnd.item.cluster !== route.tgtEnd.item.cluster
+              || inRoutes.get(route.tgtEnd.item)?.length !== 1) return false;
+            const tgtRect = tbRectOf(route.tgtEnd.item);
+            // Never turn a route whose port zones already overlap (0-bend straight line) into a 1-bend elbow.
+            if (Math.max(rect.x + 0.2 * rect.w, tgtRect.x + 0.2 * tgtRect.w)
+              <= Math.min(rect.x + 0.8 * rect.w, tgtRect.x + 0.8 * tgtRect.w)) return false;
+            return sign * (tgtRect.x + tgtRect.w / 2 - flankX) >= TRACK_CLEAR;
+          });
+          if (!eligible.length) continue;
+          eligible.sort((a, b) => sign * (endCenterX(b.tgtEnd) - endCenterX(a.tgtEnd)) || a.seq - b.seq);
+          const route = eligible[0];
+          const tgtX = endCenterX(route.tgtEnd);
+          // Must be strictly outermost among ALL outgoing forward routes from item on this side.
+          if (list.some((other) => other !== route && sign * (adjacentX(other, 'src') - tgtX) >= -4)) continue;
+          const lo = Math.min(flankX, tgtX), hi = Math.max(flankX, tgtX);
+          const blockedItem = allItems.some((other) => {
+            if (other === item || other.rank !== item.rank) return false;
+            const r = tbRectOf(other);
+            return r.x < hi + 8 && r.x + r.w > lo - 8;
+          });
+          if (blockedItem) continue;
+          if (spans.some((s) => s.lo < hi + 8 && s.hi > lo - 8)) continue;
+          route.srcEnd.side = side;
+          route.srcEnd.hardCross = 0;
+          route.srcEnd.pref = 0;
+          route.tgtEnd.pref = tgtX;
+          route.lateralElbow = true;
+          spans.push({ lo, hi });
+        }
+        if (spans.length) claimedSpans.set(item.rank, spans);
+      }
     }
 
     /* 端口分组分配：车道优先。主链（对齐走廊）与实线先占自己的车道，虚线支路让位 */
@@ -2153,13 +2364,32 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
       const flowSide = isFlowSide(side);
       const len = flowSide ? rect.w : rect.h;
       const margin = list[0].isFrame ? 12 : 0;
-      // 端口只占边的中间一段：贴到角上时，相邻两条边的端口会撞在一起（#278 / #291）
-      const half = Math.max(0, Math.min((flowSide ? 0.3 : 0.4) * len, len / 2 - margin));
+      // 端口只占边的中间一段：贴到角上时，相邻两条边的端口会撞在一起（#278 / #291）。
+      // 菱形的上下边和左右边共享同一条斜边：当邻边也有多个端口（偏离顶点）时，把可用段收窄到
+      // 各自的半斜边（≤0.20·len），留出 ≥20% 斜边间距，防止箭头在斜边中段相撞。
+      const ownerItem = !list[0].isFrame ? (list[0].end?.item || list[0].loop?.item) : null;
+      const diamond = isDiamondNode(ownerItem);
+      let half = Math.max(0, Math.min((flowSide ? 0.3 : 0.4) * len, len / 2 - margin));
       const center = flowSide ? rect.x + rect.w / 2 : 0;
-      const min = center - half;
-      const max = center + half;
+      let min = center - half;
+      let max = center + half;
+      if (diamond) {
+        const keyOf = (s) => `N${list[0].id}|${s}`;
+        if (flowSide) {
+          const leftSpread = (groups.get(keyOf('left'))?.length || 0) > 1;
+          const rightSpread = (groups.get(keyOf('right'))?.length || 0) > 1;
+          if (leftSpread) min = Math.max(min, center - 0.2 * len);
+          if (rightSpread) max = Math.min(max, center + 0.2 * len);
+          half = Math.min(center - min, max - center);
+        } else {
+          const topSpread = (groups.get(keyOf('top'))?.length || 0) > 1;
+          const botSpread = (groups.get(keyOf('bottom'))?.length || 0) > 1;
+          if (topSpread) min = Math.max(min, -0.2 * len);
+          if (botSpread) max = Math.min(max, 0.2 * len);
+        }
+      }
       const n = list.length;
-      const gap = n > 1 ? Math.min(PORT_GAP, (2 * half) / Math.max(1, n - 1)) : PORT_GAP;
+      const gap = n > 1 ? Math.min(PORT_GAP, (max - min) / Math.max(1, n - 1)) : PORT_GAP;
       const items = list.map((request) => ({
         request,
         fixed: request.end && request.end.hardCross != null ? request.end.hardCross : null,
@@ -2263,9 +2493,16 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
           .sort((a, b) => a.want - b.want || heading(a) - heading(b) || a.request.seq - b.request.seq)
           .forEach((item, order) => { item.pos = fit(start + order * step); });
       }
-      // 左右侧多个端口：竖线朝同一方向延伸的几条线里，车道离节点近的占靠竖线方向的端口。
-      // 反过来外侧线的水平段会横穿内侧线的竖线（多条转移汇入终止态时最常见）。只交换已定的位置。
+      // 左右侧多个端口：先保证朝上（heading=-1）的端口整体位于朝下（heading=+1）的端口上方，
+      // 否则两段竖线必然正面交叉；再让同一去向里车道离节点近的占靠竖线方向的端口（嵌套不交叉）。
       if (!flowSide && n > 1) {
+        const directed = items.filter((item) => item.fixed == null && heading(item) !== 0);
+        if (directed.length >= 2 && directed.some((a) => directed.some((b) => heading(a) < heading(b) && a.pos > b.pos + 0.01))) {
+          const slots = directed.map((item) => item.pos).sort((a, b) => a - b);
+          directed.slice()
+            .sort((a, b) => heading(a) - heading(b) || a.want - b.want || a.request.seq - b.request.seq)
+            .forEach((item, index) => { item.pos = slots[index]; });
+        }
         const sideX = side === 'left' ? rect.x : rect.x + rect.w;
         const laneOf = (item) => {
           const { route, end, loop } = item.request;
@@ -2338,12 +2575,67 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
         }
       }
     };
+    // A return to an unobstructed outer flank can connect directly to the outer
+    // channel instead of detouring through a rank gap. When sharing a flank with
+    // an outgoing branch, reserve an upstream port only if it stays clear of top arrivals.
+    if (model.type === 'flowchart' && model.variant !== 'agentflow') {
+      const outerClear = (item, side) => {
+        if (!item || item.cluster !== root) return false;
+        const sign = side === 'left' ? -1 : 1;
+        if (allItems.some((other) => other !== item && other.rank === item.rank
+          && sign * (anchorX(other) - anchorX(item)) > 0)) return false;
+        for (const cluster of clusters.values()) {
+          if (cluster.topRank <= item.rank && cluster.bottomRank >= item.rank) {
+            const fr = frameRectOf(cluster);
+            if (fr && sign * ((fr.x + fr.w / 2) - anchorX(item)) > 0) return false;
+          }
+        }
+        return true;
+      };
+      for (const list of groups.values()) {
+        if (list[0].isFrame || isFlowSide(list[0].side)) continue;
+        const incoming = list.find((r) => r.route?.kind === 'back' && r.end === r.route.tgtEnd);
+        if (!incoming) continue;
+        const { end, rect, side, route } = incoming;
+        if (route.srcEnd.isFrame || !outerClear(end.item, side)) continue;
+        if (list.length === 1) {
+          route.outerArrival = true;
+          const srcGroup = groups.get(`N${route.srcEnd.id}|${side}`);
+          route.outerDeparture = srcGroup?.length === 1 && outerClear(route.srcEnd.item, side);
+        } else if (list.length === 2) {
+          const outgoing = list.find((r) => r.route?.kind === 'forward' && r.end === r.route.srcEnd);
+          if (!outgoing || rect.h * 0.4 < PORT_GAP) continue;
+          const diamond = isDiamondNode(end.item);
+          const topGroup = groups.get(`N${end.id}|top`) || [];
+          // Multiple top ports on a diamond slide down the upper slope and collide with hardCross = -PORT_GAP.
+          if (diamond ? topGroup.length > 1 : rect.h / 2 - PORT_GAP < 9) continue;
+          end.hardCross = -PORT_GAP;
+          route.outerArrival = true;
+          const srcGroup = groups.get(`N${route.srcEnd.id}|${side}`);
+          route.outerDeparture = srcGroup?.length === 1 && outerClear(route.srcEnd.item, side);
+        }
+      }
+    }
     for (const list of groups.values()) placeSide(list);
+
+    // Check whether placing a vertical run at x across [loRank, hiRank] comes within
+    // EDGE_CLEAR of another forward route's vertical run in an overlapping rank span.
+    const laneConflict = (self, x, loRank, hiRank) => routes.some((other) => {
+      if (other === self || other.kind !== 'forward' || !other.lanes.length) return false;
+      if (other.srcEnd.rankBottom >= hiRank || other.tgtEnd.rankTop <= loRank) return false;
+      for (let i = 0; i < other.lanes.length; i += 1) {
+        if (Math.abs(other.lanes[i] - x) >= 5) continue;
+        if (i === 0 && !isFlowSide(other.srcEnd.side) && other.lanes.length > 1 && Math.abs(other.lanes[0] - other.lanes[1]) >= 0.01
+          && other.srcEnd.rankBottom < loRank) continue;
+        return true;
+      }
+      return false;
+    });
 
     /* 端口 ↔ 车道微折：横移不到 16px 的拐角夹在两个圆角之间，看起来就是个错位的弯。
      * 依次尝试：端口吸到车道 → 端口反向让开 ≥16px → 直连边把另一端的端口拉过来。 */
     const JOG_MIN = PORT_GAP + 0.5;
-    const relocate = (end, value) => {
+    const canRelocate = (end, value) => {
       const slot = endSlots.get(end);
       if (!slot || end.isFrame || end.hardCross != null || !isFlowSide(end.side)) return false;
       if (!Number.isFinite(value) || value < slot.min - 0.01 || value > slot.max + 0.01) return false;
@@ -2353,13 +2645,46 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
         // 不越过车道顺序相反的邻居端口：那会把一个小折角换成一次交叉
         if ((other.want < slot.item.want - 0.5 && other.pos > value) || (other.want > slot.item.want + 0.5 && other.pos < value)) return false;
       }
-      slot.item.pos = value;
+      return true;
+    };
+    const relocate = (end, value) => {
+      if (!canRelocate(end, value)) return false;
+      endSlots.get(end).item.pos = value;
       end.pos = value;
       return true;
     };
     const straighten = (route) => {
       if (route.kind !== 'forward' || route.lanes.length < 2) return false;
       const last = route.lanes.length - 1;
+      // Direct flow-to-flow route: resolve both endpoints together so they never ping-pong across passes.
+      if (route.lanes.length === 2 && isFlowSide(route.srcEnd.side) && isFlowSide(route.tgtEnd.side)) {
+        const a = route.lanes[0], b = route.lanes[1];
+        if (Math.abs(a - b) < 0.01) return false;
+        const cSrc = endCenterX(route.srcEnd), cTgt = endCenterX(route.tgtEnd);
+        for (const x of [cTgt, cSrc, (cSrc + cTgt) / 2]) {
+          if (canRelocate(route.srcEnd, x) && canRelocate(route.tgtEnd, x)
+            && !laneConflict(route, x, route.srcEnd.rankBottom, route.tgtEnd.rankTop)) {
+            relocate(route.srcEnd, x);
+            relocate(route.tgtEnd, x);
+            route.lanes[0] = route.lanes[1] = x;
+            return true;
+          }
+        }
+        if (!laneConflict(route, b, route.srcEnd.rankBottom, route.tgtEnd.rankTop) && relocate(route.srcEnd, b)) {
+          route.lanes[0] = b;
+          return true;
+        }
+        if (!laneConflict(route, a, route.srcEnd.rankBottom, route.tgtEnd.rankTop) && relocate(route.tgtEnd, a)) {
+          route.lanes[1] = a;
+          return true;
+        }
+        const delta = b - a;
+        if (Math.abs(delta) < JOG_MIN - 0.01) {
+          if (relocate(route.srcEnd, a - Math.sign(delta) * (JOG_MIN - Math.abs(delta)))) return true;
+          if (relocate(route.tgtEnd, b + Math.sign(delta) * (JOG_MIN - Math.abs(delta)))) return true;
+        }
+        return false;
+      }
       const pairs = [
         { end: route.srcEnd, lane: route.lanes[1], mate: route.tgtEnd },
         { end: route.tgtEnd, lane: route.lanes[last - 1], mate: route.srcEnd },
@@ -2465,10 +2790,16 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
     };
     for (const route of routes) {
       if (route.kind === 'forward') {
+        const parallel = routes.some((other) => other !== route
+          && other.lowEnd.id === route.lowEnd.id && other.highEnd.id === route.highEnd.id);
+        const skipOddDummy = !parallel && !spansRealRank(route);
         route.stops = [
           { end: route.srcEnd },
-          // 标签只占层间空间，不充当走线的车道；沿标签虚拟点折返会产生无意义的 S / U 形。
-          ...route.mids.filter((item) => item.kind !== 'label' || needsLabelLane(route, item)).map((item) => ({ mid: item })),
+          // 标签只占层间空间，不充当走线的车道；相邻层无标签边的奇数层虚拟点也不占独立车道，
+          // 避免同结构边因有无标签产生不同的拐弯数。
+          ...route.mids
+            .filter((item) => (item.kind === 'label' ? needsLabelLane(route, item) : !(skipOddDummy && item.rank % 2 === 1)))
+            .map((item) => ({ mid: item })),
           { end: route.tgtEnd },
         ];
       } else {
@@ -2485,6 +2816,10 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
           if (stop.mid) return stop.mid.centerX;
           return stop.channel;
         });
+        if (route.outerDeparture) route.lanes[0] = route.channelX;
+        if (route.outerArrival) route.lanes[route.lanes.length - 1] = route.channelX;
+      }
+      for (const route of routes) {
         // 两端都是侧向短头且车道只差不到一个间距时，把源端短头延长到目标车道，只留一条竖线。
         if (route.kind === 'forward' && route.lanes.length === 2
           && !isFlowSide(route.srcEnd.side) && !isFlowSide(route.tgtEnd.side)) {
@@ -2493,25 +2828,30 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
           if (outward && Math.abs(a - b) < PORT_GAP) route.lanes[0] = b;
         }
         // 侧向短头直连下方端口、端口又在更外侧时，延长短头到端口车道；同层中间有节点时不延长。
-        // 目标是判断框顶部顶点时不限距离：从侧顶点水平走到它正上方再下行，一次拐弯（L 形），
-        // 此时同层的长边虚拟点也算障碍，水平段不横穿别的竖线。
-        if (route.kind === 'forward' && route.lanes.length === 2
+        // 目标是判断框顶部顶点或盒状节点侧向 L 出口时不限距离，一次拐弯（L 形），
+        // 此时同层的长边虚拟点和兄弟竖线也算障碍，不横穿或紧贴其它竖线。
+        const alignedLabel = route.stops[1]?.mid?.kind === 'label'
+          && route.lanes.slice(1).every((x) => Math.abs(x - route.lanes[1]) < 0.01);
+        const unbounded = (route.tgtEnd.side === 'top' && !route.tgtEnd.isFrame && isDiamondNode(route.tgtEnd.item))
+          || Boolean(route.lateralElbow);
+        if (route.kind === 'forward'
+          && (route.lanes.length === 2 || (alignedLabel && (unbounded || Math.abs(route.lanes[0] - route.lanes[1]) <= 2 * PORT_GAP)))
           && !isFlowSide(route.srcEnd.side) && isFlowSide(route.tgtEnd.side) && !route.srcEnd.isFrame) {
           const [a, b] = route.lanes;
           const outward = route.srcEnd.side === 'right' ? b > a : b < a;
           const lo = Math.min(a, b);
           const hi = Math.max(a, b);
-          const vertex = route.tgtEnd.side === 'top' && !route.tgtEnd.isFrame && isDiamondNode(route.tgtEnd.item);
-          const blocked = (vertex ? allItems : realItems).some((item) => {
+          const blocked = (unbounded ? allItems : realItems).some((item) => {
             if (item === route.srcEnd.item || item.rank !== route.srcEnd.item.rank) return false;
             const rect = tbRectOf(item);
             return rect.x < hi + 8 && rect.x + rect.w > lo - 8;
-          });
-          if (outward && (hi - lo <= 2 * PORT_GAP || vertex) && !blocked) route.lanes[0] = b;
+          }) || laneConflict(route, b, route.srcEnd.rankBottom, route.tgtEnd.rankTop);
+          if (outward && (hi - lo <= 2 * PORT_GAP || unbounded) && !blocked) route.lanes[0] = b;
           // 端口落在短头与侧顶点之间（为了不横穿邻居端口而往回让）：短头缩到端口车道，只留一条竖线。
           const sign = route.srcEnd.side === 'right' ? 1 : -1;
           const vertexX = a - sign * SIDE_STUB;
-          if (!outward && (b - vertexX) * sign >= MIN_STUB - 0.01) route.lanes[0] = b;
+          if (!outward && (b - vertexX) * sign >= MIN_STUB - 0.01
+            && !laneConflict(route, b, route.srcEnd.rankBottom, route.tgtEnd.rankTop)) route.lanes[0] = b;
         }
         // 反过来：目标是侧向端口、来线在短头外侧时，短头延长到来线车道：竖线直接下到端口高度再水平进入
         // （L 形），而不是先在层间折到短头车道、再下行、再转进端口。目标同层、水平段经过的位置有节点时不延长。
@@ -2575,16 +2915,38 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
       for (const route of routes) {
         const { srcEnd, tgtEnd, lanes } = route;
         if (route.kind !== 'forward' || lanes.length !== 2 || srcEnd.isFrame || tgtEnd.isFrame
-          || srcEnd.side !== 'bottom' || tgtEnd.side !== 'top' || plainMids(route).length
-          || srcEnd.item.cluster !== tgtEnd.item.cluster || Math.abs(lanes[0] - lanes[1]) < STRAIGHTEN_GAP) continue;
+          || srcEnd.side !== 'bottom' || spansRealRank(route)
+          || srcEnd.item.cluster !== tgtEnd.item.cluster) continue;
+        // 源端底部单端口直连目标侧边（1 弯 L 形）：把单端口放回源节点中点，不偏挂在角上。
+        if (!isFlowSide(tgtEnd.side)) {
+          if (Math.abs(lanes[0] - lanes[1]) >= 0.01 || srcEnd.hardCross != null || srcEnd.item.node.block
+            || srcEnd.outward || endSlots.get(srcEnd).items.length !== 1) continue;
+          const target = endCenterX(srcEnd);
+          const stub = laneXOfEnd(tgtEnd);
+          const outward = tgtEnd.side === 'right' ? target > stub : target < stub;
+          const lo = Math.min(target, stub), hi = Math.max(target, stub);
+          const blocked = allItems.some((item) => {
+            if (item === tgtEnd.item || item.rank !== tgtEnd.item.rank) return false;
+            const rect = tbRectOf(item);
+            return rect.x < hi + 8 && rect.x + rect.w > lo - 8;
+          }) || laneConflict(route, target, srcEnd.rankBottom, tgtEnd.rankTop);
+          if (outward && !blocked && relocate(srcEnd, target)) lanes[0] = lanes[1] = target;
+          continue;
+        }
+        if (tgtEnd.side !== 'top') continue;
+        const r0 = tbRectOf(srcEnd.item), r1 = tbRectOf(tgtEnd.item);
+        const c0 = r0.x + r0.w / 2, c1 = r1.x + r1.w / 2;
+        const canStraighten = Math.abs(lanes[0] - lanes[1]) < STRAIGHTEN_GAP
+          && ((c0 >= r1.x + 6 && c0 <= r1.x + r1.w - 6) || (c1 >= r0.x + 6 && c1 <= r0.x + r0.w - 6));
+        if (canStraighten) continue;
         for (const [i, end] of [srcEnd, tgtEnd].entries()) {
           if (end.hardCross != null || end.item.node.block || end.outward) continue;
           if (endSlots.get(end).items.length !== 1) continue;
           const target = endCenterX(end);
-          // 不为居中引入微折、反向横移或超过两个端口间距的额外横线。
+          // 不为居中引入微折、反向横移或撞上同层间其它竖线。
           const delta = lanes[1 - i] - target;
-          if (Math.abs(delta) < JOG_MIN || delta * (lanes[1 - i] - end.pos) <= 0
-            || Math.abs(target - end.pos) > 2 * PORT_GAP) continue;
+          if (Math.abs(delta) < JOG_MIN || delta * (lanes[1 - i] - end.pos) <= 0) continue;
+          if (laneConflict(route, target, srcEnd.rankBottom, tgtEnd.rankTop)) continue;
           if (relocate(end, target)) lanes[i] = target;
         }
       }
@@ -2608,6 +2970,15 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
       }
       return stop.mid.rank;
     };
+    const lowerGapTargets = new Set();
+    for (const route of routes) {
+      if (route.kind !== 'forward' || route.tgtEnd.isFrame || route.lanes.length < 3) continue;
+      const last = route.lanes.length - 1;
+      if (Math.abs(route.lanes[last] - route.lanes[last - 1]) >= 0.01
+        && gapBelow(route, route.stops[last - 1]) === route.tgtEnd.rankTop - 1) {
+        lowerGapTargets.add(route.tgtEnd.item);
+      }
+    }
     for (const route of routes) {
       route.tracks = [];
       if (route.kind === 'forward') {
@@ -2616,20 +2987,33 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
             route.tracks.push(null);
             continue;
           }
-          route.tracks.push(trackAt(gapBelow(route, route.stops[i]), route, i));
+          let gap = gapBelow(route, route.stops[i]);
+          // Group adjacent-rank fan-in tracks into the lower gap above the shared target so
+          // orderTracks can nest unlabelled and labelled arrivals together without crossings.
+          if (route.lanes.length === 2 && !route.srcEnd.isFrame && !route.tgtEnd.isFrame
+            && route.tgtEnd.rankTop - route.srcEnd.rankBottom === 2) {
+            const inCount = inRoutes.get(route.tgtEnd.item)?.length || 0;
+            const outCount = outRoutes.get(route.srcEnd.item)?.length || 0;
+            if (inCount > outCount || (inCount > 1 && outCount <= inCount && lowerGapTargets.has(route.tgtEnd.item))) {
+              gap = route.tgtEnd.rankTop - 1;
+            }
+          }
+          route.tracks.push(trackAt(gap, route, i));
         }
       } else {
         const srcGap = route.srcEnd.rankTop - 1;
         const tgtGap = route.tgtEnd.rankBottom;
-        let srcTrack;
-        let tgtTrack;
+        const needSrc = Math.abs(route.lanes[1] - route.lanes[0]) >= 0.01;
+        const needTgt = Math.abs(route.lanes[2] - route.lanes[1]) >= 0.01;
+        let srcTrack = null;
+        let tgtTrack = null;
         // 同一格时目标端轨道必须在源端上方，否则折线会自交
         if (srcGap === tgtGap) {
-          tgtTrack = trackAt(tgtGap, route, 1);
-          srcTrack = trackAt(srcGap, route, 0);
+          if (needTgt) tgtTrack = trackAt(tgtGap, route, 1);
+          if (needSrc) srcTrack = trackAt(srcGap, route, 0);
         } else {
-          srcTrack = trackAt(srcGap, route, 0);
-          tgtTrack = trackAt(tgtGap, route, 1);
+          if (needSrc) srcTrack = trackAt(srcGap, route, 0);
+          if (needTgt) tgtTrack = trackAt(tgtGap, route, 1);
         }
         route.tracks = [srcTrack, tgtTrack];
         if (srcGap === tgtGap && srcTrack && tgtTrack) srcTrack.after = tgtTrack;
@@ -2639,7 +3023,8 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
     /* 轨道次序：同一层间区间里，两条横线谁在上决定它们交不交叉。
      * 轨道在上方接一条竖线（从上层下来），在下方接一条竖线（往下层去）；A 在 B 上方时，
      * B 往上的竖线若落在 A 的横跨区间内就穿过 A，A 往下的竖线若落在 B 的区间内就穿过 B。
-     * 按这个代价求交叉最少的次序（扇出、扇入自然成为外侧先拐的嵌套总线）；代价相同时保留请求顺序。 */
+     * 同时惩罚 A 的下竖线与 B 的上竖线重合或近平行（< 4.5px），避免层间竖线重叠。
+     * 按这个代价求代价最小的次序（扇出、扇入自然成为外侧先拐的嵌套总线）；代价相同时保留请求顺序。 */
     const trackShape = (track) => {
       const { route, index } = track;
       const lanes = route.lanes;
@@ -2655,8 +3040,12 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
         return { up, down, lo: Math.min(up, down), hi: Math.max(up, down) };
       });
       const inside = (x, shape) => x > shape.lo + 0.5 && x < shape.hi - 0.5;
-      // cost[a][b]：a 在 b 上方时两条轨道的交叉数
-      const cost = shapes.map((a) => shapes.map((b) => (a === b ? 0 : Number(inside(b.up, a)) + Number(inside(a.down, b)))));
+      const legOverlap = (a, b) => {
+        const d = Math.abs(a.down - b.up);
+        return d < 1.05 ? 3 : d < 4.5 ? 2 : 0;
+      };
+      // cost[a][b]：a 在 b 上方时两条轨道的交叉数 + 竖线重合惩罚
+      const cost = shapes.map((a) => shapes.map((b) => (a === b ? 0 : Number(inside(b.up, a)) + Number(inside(a.down, b)) + legOverlap(a, b))));
       const position = new Map(list.map((track, index) => [track, index]));
       const must = list.map((track) => (track.after && position.has(track.after) ? position.get(track.after) : -1));
       const total = (order) => order.reduce((sum, a, i) => sum + order.slice(i + 1).reduce((acc, b) => acc + cost[a][b], 0), 0);

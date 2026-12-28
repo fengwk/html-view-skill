@@ -78,8 +78,8 @@ test('subgraph members follow their links to other subgraphs', () => {
   assert.ok(crossings(result) <= 2, `${crossings(result)} crossings`);
 });
 
-// A side port on a diamond can reach the branch with one elbow without
-// crossing the straight-through path or losing the branch label.
+// A side port on a diamond can reach the branch with one native rounded elbow
+// without crossing the straight-through path or losing the branch label.
 test('a diamond side exit sheds its redundant jog', () => {
   const result = layout(`flowchart TD
     A[Start] --> B{Is it?}
@@ -88,11 +88,16 @@ test('a diamond side exit sheds its redundant jog', () => {
     D --> B
     B ---->|No| E[End]`);
   const branch = result.edges.find(edge => edge.from === 'B' && edge.to === 'C');
-  const [exit, approach] = branch.segments;
-  assert.equal(branch.segments.length, 2);
+  const runs = branch.segments.filter(s => s.kind !== 'corner');
+  assert.equal(runs.length, 2);
+  assert.equal(branch.segments.length, 3);
+  assert.equal(branch.segments.filter(s => s.kind === 'corner').length, 1);
+  const [exit, approach] = runs;
+  assert.ok(approach.p1.y > approach.p0.y);
   assert.equal(exit.p0.y, exit.p1.y);
   assert.equal(approach.p0.x, approach.p1.x);
   assert.ok(branch.labelRect);
+  assert.equal(crossings(result), 0);
 });
 
 // A loose terminal node must not flatten the stages. A skip link may reserve a side

@@ -3,8 +3,11 @@ import { flowOutlineName, shapeOutline, shapeGlyphBox, outlinePort } from './sha
 export const TRACK_GAP = 12;
 export const TRACK_CLEAR = 8;
 export const STRAIGHTEN_GAP = 24;
-// Two parallel runs closer than this read as one line (the scene geometry check uses the same 4px).
-const EDGE_CLEAR = 4;
+// Two parallel runs at <= 4px read as one line (checkScene flags <= 4px), so require > 4.05px.
+const EDGE_CLEAR = 4.05;
+const COLLINEAR_GAP = 1.05;
+// Arrowhead width is 8px (graph.js); keep incoming tips strictly farther apart than one marker.
+const PORT_CLEAR = 9;
 const sides = ['top', 'right', 'bottom', 'left'];
 const vertical = side => side === 'top' || side === 'bottom';
 const distance = (a, b) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
@@ -75,25 +78,76 @@ function cornerHook(points, box, axis) {
 
 // Score the original rounded route and sharp replacements on the same axes.
 // A quarter-turn contributes distance on both axes, but is not a separate run.
+// Jump arcs step off the run by HOP_R; count only their along-run span, not the arch height.
 function routeQuality(segments, lateral) {
   let length = 0, travel = 0, bends = 0, previous;
-  for (const { p0, p1 } of segments) {
-    length += distance(p0, p1);
+  for (const { p0, p1, kind } of segments) {
+    if (kind === 'jump') {
+      const dx = Math.abs(p1.x - p0.x), dy = Math.abs(p1.y - p0.y);
+      length += Math.max(dx, dy);
+      if (previous === lateral) travel += lateral === 'x' ? dx : dy;
+      continue;
+    }
+    const d = distance(p0, p1);
+    if (d < .01) continue;
+    length += d;
     travel += Math.abs(p1[lateral] - p0[lateral]);
     const axis = Math.abs(p0.x - p1.x) < .01 ? 'y' : Math.abs(p0.y - p1.y) < .01 ? 'x' : null;
     if (!axis) continue;
     if (previous && previous !== axis) bends++;
     previous = axis;
   }
-  const excess = travel - Math.abs(segments.at(-1).p1[lateral] - segments[0].p0[lateral]);
+  const excess = Math.max(0, travel - Math.abs(segments.at(-1).p1[lateral] - segments[0].p0[lateral]));
   return { bends, excess, cost: length + bends * 16 + excess };
+}
+
+function indexSegs(list) {
+  return list.map(seg => {
+    const { p0, p1 } = seg;
+    return {
+      p0, p1,
+      x0: Math.min(p0.x, p1.x), x1: Math.max(p0.x, p1.x),
+      y0: Math.min(p0.y, p1.y), y1: Math.max(p0.y, p1.y),
+    };
+  });
+}
+
+function segShares(p0, p1, indexed, gap, span) {
+  const x0 = Math.min(p0.x, p1.x) - gap, x1 = Math.max(p0.x, p1.x) + gap;
+  const y0 = Math.min(p0.y, p1.y) - gap, y1 = Math.max(p0.y, p1.y) + gap;
+  for (let i = 0; i < indexed.length; i++) {
+    const s = indexed[i];
+    if (s.x1 < x0 || s.x0 > x1 || s.y1 < y0 || s.y0 > y1) continue;
+    if (sharesRun(p0, p1, s.p0, s.p1, gap, span)) return true;
+  }
+  return false;
+}
+
+function segCrossesCount(p0, p1, indexed, stopOnFirst = false) {
+  const x0 = Math.min(p0.x, p1.x), x1 = Math.max(p0.x, p1.x);
+  const y0 = Math.min(p0.y, p1.y), y1 = Math.max(p0.y, p1.y);
+  const seg = { p0, p1 };
+  let count = 0;
+  for (let i = 0; i < indexed.length; i++) {
+    const s = indexed[i];
+    if (s.x1 <= x0 || s.x0 >= x1 || s.y1 <= y0 || s.y0 >= y1) continue;
+    if (crosses(seg, s)) {
+      count++;
+      if (stopOnFirst) return count;
+    }
+  }
+  return count;
 }
 
 // clearOf: parallel runs a forward route must keep EDGE_CLEAR away from (edges that read as one
 // line otherwise). Without it the old 1px tolerance applies, so a route is never lost.
 // lanes: x / y of the straight runs the edge had before repair. A detour tries them first.
-function shortest(from, to, obstacles, occupied, type, bounds, label, original, back, frameSides, arrivals, clearOf = [], lanes = { x: [], y: [] }, board = false, forward = null) {
+function shortest(from, to, obstacles, occupied, type, bounds, label, original, back, frameSides, arrivals, clearOf = [], lanes = { x: [], y: [] }, board = false, forward = null, portGuard = null) {
   let best = null, score = Infinity, needsDetour = true;
+  const occIdx = indexSegs(occupied);
+  const clearIdx = indexSegs(clearOf);
+  const frameIdx = indexSegs(frameSides);
+  const sibIdx = forward?.siblings ? indexSegs(forward.siblings) : null;
   // Track coordinates beside obstacles, frames and (for back edges) other runs; only the midpoint
   // differs between searches, so the fixed part is collected once per route.
   const fixed = {};
@@ -151,6 +205,9 @@ function shortest(from, to, obstacles, occupied, type, bounds, label, original, 
     if (board && (!orderedPort(fromPort, source, to, board.fromPorts) || !orderedPort(toPort, target, from, board.toPorts))) return;
     if (!clear(fromPort, a) || !clear(b, toPort)) return;
     if (arrivals.some(edge => distance(edge.end, toPort) < TRACK_CLEAR)) return;
+    if (portGuard?.toPorts?.some(p => Math.hypot(p.x - toPort.x, p.y - toPort.y) < portGuard.toClear)) return;
+    if (portGuard?.toStems?.some(p => Math.hypot(p.x - toPort.x, p.y - toPort.y) < EDGE_CLEAR)) return;
+    if (portGuard?.fromPorts?.some(p => Math.hypot(p.x - fromPort.x, p.y - fromPort.y) < EDGE_CLEAR)) return;
     if (distance(fromPort, a) + distance(a, b) + distance(b, toPort) >= score) return;
     const validate = mids => {
       const points = [fromPort, a, ...mids, b, toPort].filter((p, i, all) => !i || distance(p, all[i - 1]) > (board ? 0 : .001));
@@ -177,34 +234,52 @@ function shortest(from, to, obstacles, occupied, type, bounds, label, original, 
         if (!clear(points[i - 1], points[i])) return;
       }
       const segments = compact.slice(1).map((p, i) => straight(compact[i], p));
-      if (segments.some(({ p0, p1 }) => occupied.some(seg =>
-        sharesRun(p0, p1, seg.p0, seg.p1, board ? EDGE_CLEAR : back ? TRACK_GAP : 1, board ? 0 : back ? 8 : 4)) ||
-        clearOf.some(seg => sharesRun(p0, p1, seg.p0, seg.p1, forward && (forward.maxBends == null || from.parent !== to.parent) ? TRACK_GAP : EDGE_CLEAR, 4)) ||
-        forward?.siblings.some(seg => crosses({ p0, p1 }, seg)) ||
-        frameSides.some(seg => sharesRun(p0, p1, seg.p0, seg.p1, TRACK_CLEAR, 12)) ||
-        arrivals.some(edge => edge.segments.some(seg => crosses({ p0, p1 }, seg) ||
-          sharesRun(p0, p1, seg.p0, seg.p1, TRACK_CLEAR, 8))))) return;
-      let crossingPenalty = 0;
-      if (forward) for (const seg of segments) for (const other of occupied) {
-        if (crosses(seg, other)) crossingPenalty += 1;
+      const occGap = board ? EDGE_CLEAR : back ? TRACK_GAP : (forward?.maxBends != null || forward?.strictClear ? EDGE_CLEAR : COLLINEAR_GAP);
+      const occSpan = board ? 0 : back ? 8 : 4;
+      const clearGap = forward && (forward.maxBends == null || from.parent !== to.parent) ? TRACK_GAP : EDGE_CLEAR;
+      for (const { p0, p1 } of segments) {
+        if (segShares(p0, p1, occIdx, occGap, occSpan) ||
+            (back && segShares(p0, p1, occIdx, COLLINEAR_GAP, 4)) ||
+            (clearIdx.length && segShares(p0, p1, clearIdx, clearGap, 4)) ||
+            (sibIdx && segCrossesCount(p0, p1, sibIdx, true) > 0) ||
+            (frameIdx.length && segShares(p0, p1, frameIdx, TRACK_CLEAR, 12)) ||
+            (arrivals.length && arrivals.some(edge => edge.segments.some(seg => crosses({ p0, p1 }, seg) ||
+              sharesRun(p0, p1, seg.p0, seg.p1, TRACK_CLEAR, 8))))) return;
       }
-      if (forward?.maxBends != null && crossingPenalty) return;
+      let crossingPenalty = 0;
+      if (forward) {
+        const forbidCross = forward.maxBends != null && !forward.allowCrossings;
+        for (const { p0, p1 } of segments) {
+          crossingPenalty += segCrossesCount(p0, p1, occIdx, forbidCross);
+          if (forbidCross && crossingPenalty) return;
+        }
+      }
       // Going upstream to find a gutter makes a hook at the endpoint. Prefer a gutter
       // that can be reached without doubling back, even when the route is longer.
       const retreat = forward ? segments.reduce((sum, seg) =>
         sum + Math.max(0, forward.coordinate(seg.p0) - forward.coordinate(seg.p1)), 0) : 0;
-      if (forward?.maxBends != null && retreat > .001) return;
+      const maxRetreat = forward?.maxRetreat ?? (forward?.maxBends != null ? .001 : Infinity);
+      if (retreat > maxRetreat) return;
       const excess = forward?.refine ? routeQuality(segments, forward.lateral).excess : 0;
       const flowCost = cost + crossingPenalty * 240 + retreat * 6 + excess;
       if (flowCost >= score) return;
       let labelRect = label;
       if (label) {
         const box = p => ({ ...label, x: p.x - label.w / 2, y: p.y - label.h / 2 });
+        const occHits = box => {
+          const b = expand(box, 2);
+          for (let i = 0; i < occIdx.length; i++) {
+            const s = occIdx[i];
+            if (s.x1 < b.x || s.x0 > b.x + b.w || s.y1 < b.y || s.y0 > b.y + b.h) continue;
+            if (hits(s.p0, s.p1, b)) return true;
+          }
+          return false;
+        };
         const allowed = box => ![from, to, ...obstacles].some(r => r !== inside && overlaps(box, r)) &&
-          (forward?.maxBends == null || !occupied.some(seg => hits(seg.p0, seg.p1, expand(box, 2)))) && (!board ||
+          (forward?.maxBends == null || !occHits(box)) && (!board ||
           fitsInside(box) && fitsInside({ x: box.x + box.w, y: box.y + box.h }) &&
           box.x >= 0 && box.y >= 0 && box.x + box.w <= bounds.w && box.y + box.h <= bounds.h &&
-          !occupied.some(seg => hits(seg.p0, seg.p1, expand(box, 2))) &&
+          !occHits(box) &&
           !frameSides.some(seg => hits(seg.p0, seg.p1, box)));
         const legs = compact.slice(1).map((p, i) => [compact[i], p]).sort(([p, q], [r, s]) => distance(r, s) - distance(p, q));
         labelRect = null;
@@ -220,7 +295,7 @@ function shortest(from, to, obstacles, occupied, type, bounds, label, original, 
       }
       best = { start: fromPort, end: toPort, labelRect, segments, ...(board ? { source, target } : {}) };
       score = flowCost;
-      needsDetour = crossingPenalty > 0 || retreat > .001 || (forward?.refine && bends > 2);
+      needsDetour = crossingPenalty > 0 || retreat > .001 || (forward?.refine && !forward.noDetour && bends > 2);
     };
     if (a.x === b.x || a.y === b.y) validate([]);
     if (sharedCoord !== undefined) return;
@@ -229,8 +304,9 @@ function shortest(from, to, obstacles, occupied, type, bounds, label, original, 
     // Path length alone (before bends) already rules most tracks out; skip those without building
     // the path. The .01 margin keeps every track validate could still accept.
     const ends = distance(fromPort, a) + distance(b, toPort) - .01;
+    const trackLimit = forward?.maxBends != null ? 14 : 28;
     const tracksNear = (key, span) => {
-      const middle = candidates(a, b, key, span);
+      const middle = candidates(a, b, key, span).slice(0, trackLimit);
       return forward?.refine && forward.maxBends == null && !forward.straightOnly
         ? new Set([...middle, ...candidates(a, a, key, span).slice(0, 6), ...candidates(b, b, key, span).slice(0, 6)]) : middle;
     };
@@ -241,18 +317,20 @@ function shortest(from, to, obstacles, occupied, type, bounds, label, original, 
     for (const y of ys) {
       if (ends + Math.abs(a.y - y) + Math.abs(a.x - b.x) + Math.abs(y - b.y) < score) validate([{ x: a.x, y }, { x: b.x, y }]);
     }
-    if (detour && (!best || (forward && needsDetour))) {
+    if (detour && !forward?.noDetour && (!best || (forward && needsDetour))) {
+      const railCap = forward?.cappedDetour ? 8 : 12;
+      const nearCap = forward?.cappedDetour ? 5 : 9;
       if (forward) {
         // Try the outer gutter independently of the midpoint track limit. The two turns
         // can lie in different rank gaps, e.g. below a source frame and above a target.
         const axis = vertical(forward.exit) ? 'x' : 'y', along = axis === 'x' ? 'y' : 'x';
         const rails = candidates(a, b, axis, axis === 'x' ? 'w' : 'h');
         const depth = axis === 'x' ? 'h' : 'w', span = axis === 'x' ? 'w' : 'h';
-        const near = p => new Set([p[along], ...candidates(p, p, along, depth).slice(0, 9)]);
+        const near = p => new Set([p[along], ...candidates(p, p, along, depth).slice(0, nearCap)]);
         const starts = near(a), endsAt = near(b);
         const walls = frameSides.filter(({ p0, p1 }) => p0[axis] === p1[axis]).map(({ p0 }) => p0[axis]);
         const low = Math.min(...walls) - TRACK_CLEAR, high = Math.max(...walls) + TRACK_CLEAR;
-        const railTracks = [...new Set([...lanes[axis], ...rails.slice(0, 12), low, high, low - TRACK_GAP,
+        const railTracks = [...new Set([...lanes[axis], ...rails.slice(0, railCap), low, high, low - TRACK_GAP,
           high + TRACK_GAP, 6, bounds[span] - 6])];
         for (const rail of railTracks) for (const at of starts) for (const bt of endsAt) {
           if (rail < 4 || rail > bounds[span] - 4 || ends + Math.abs(a[along] - at) + Math.abs(at - bt) +
@@ -262,13 +340,15 @@ function shortest(from, to, obstacles, occupied, type, bounds, label, original, 
         }
       }
       // Travel down separate local corridors, then change tracks in the rank gap.
-      const near = (p, key, span) => candidates(p, p, key, span).slice(0, 7);
+      const corridorCap = forward?.cappedDetour ? 4 : 7;
+      const gapCap = forward?.cappedDetour ? 5 : 8;
+      const near = (p, key, span) => candidates(p, p, key, span).slice(0, corridorCap);
       const aX = near(a, 'x', 'w'), bX = near(b, 'x', 'w');
       const aY = near(a, 'y', 'h'), bY = near(b, 'y', 'h');
       // The gap track nearest the midpoint can still lie inside a subgraph the edge must pass. The
       // edge's own earlier lanes (in a compact layout, the channel the outer layout kept beside that
       // subgraph) come first.
-      const gapTracks = (list, key, span) => [...new Set([...lanes[key].filter(v => v >= 4 && v <= bounds[span] - 4), ...list.slice(0, 8)])];
+      const gapTracks = (list, key, span) => [...new Set([...lanes[key].filter(v => v >= 4 && v <= bounds[span] - 4), ...list.slice(0, gapCap)])];
       for (const y of gapTracks(candidates(a, b, 'y', 'h'), 'y', 'h')) for (const x1 of aX) for (const x2 of bX) {
         if (ends + Math.abs(a.x - x1) + Math.abs(a.y - y) + Math.abs(x1 - x2) + Math.abs(y - b.y) + Math.abs(x2 - b.x) >= score) continue;
         validate([{ x: x1, y: a.y }, { x: x1, y }, { x: x2, y }, { x: x2, y: b.y }]);
@@ -305,7 +385,8 @@ function shortest(from, to, obstacles, occupied, type, bounds, label, original, 
     const axis = vertical(exit) ? 'x' : 'y', span = vertical(exit) ? 'w' : 'h';
     for (const box of [to, from]) {
       const coord = box[axis] + box[span] / 2;
-      if ([from, to].every(box => coord >= box[axis] + 6 && coord <= box[axis] + box[span] - 6)) {
+      const inset = forward.straightMargin ?? 6;
+      if ([from, to].every(b => coord >= b[axis] + inset && coord <= b[axis] + b[span] - inset)) {
         search(exit, enter, 0, 0, false, coord);
       }
     }
@@ -347,9 +428,11 @@ function shortest(from, to, obstacles, occupied, type, bounds, label, original, 
     for (const offset of offsets(from)) for (const end of [0, -.2, .2]) search(forward.exit, forward.enter, offset, end, false);
     for (const offset of offsets(to)) for (const start of [0, -.2, .2]) search(forward.exit, forward.enter, start, offset, false);
   }
-  for (const offset of [0, -.2, .2]) {
-    if (best && (!forward || !needsDetour)) break;
-    for (const source of sources) for (const target of targets) search(source, target, offset, offset, true);
+  if (!forward?.noDetour) {
+    for (const offset of forward?.cappedDetour ? [0] : [0, -.2, .2]) {
+      if (best && (!forward || !needsDetour)) break;
+      for (const source of sources) for (const target of targets) search(source, target, offset, offset, true);
+    }
   }
   return best;
 }
@@ -364,7 +447,7 @@ function borders({ x, y, w, h }) {
   return [straight(a, b), straight(b, c), straight(c, d), straight(d, a)];
 }
 
-export function repairRoutes(geometry, redirects = new Map(), { board = false } = {}) {
+export function repairRoutes(geometry, redirects = new Map(), { board = false, moved, forkTargets } = {}) {
   const nodes = new Map(geometry.nodes.map(node => [node.id, node]));
   const frames = new Map(geometry.frames.map(frame => [frame.id, { ...frame, frame: true }]));
   const endpoint = id => nodes.get(id) ?? frames.get(id);
@@ -373,7 +456,7 @@ export function repairRoutes(geometry, redirects = new Map(), { board = false } 
     for (let id = node.parent; board ? id != null : id; id = frames.get(id)?.parent) result.add(id);
     return result;
   };
-  const checkTracks = !board && nodes.size > 30;
+  const checkBorders = !board && nodes.size > 30;
   const pending = new Set(redirects.keys());
   const settled = [];
   const ports = new Map();
@@ -389,6 +472,7 @@ export function repairRoutes(geometry, redirects = new Map(), { board = false } 
   const projectForward = straighten && !geometry.model?.edges.some(edge => edge.fromFrame || edge.toFrame);
   // Custom blocks (e.g. class cards) paint their own geometry on top of graph layout.
   const polishFlow = projectForward && geometry.type === 'flowchart' && !geometry.model?.nodes.some(node => node.block);
+  const checkTracks = checkBorders || polishFlow;
   const coordinate = p => direction === 'LR' ? p.x : direction === 'RL' ? -p.x : direction === 'BT' ? -p.y : p.y;
   const back = e => e.reversed || (e.start && e.end && coordinate(e.start) > coordinate(e.end) + 1);
   // Reserve the forward tracks first; a back edge is the one that yields.
@@ -433,12 +517,23 @@ export function repairRoutes(geometry, redirects = new Map(), { board = false } 
       }
       if (collision) break;
     }
+    // Track separation runs consistently across graph sizes (no 30/31 cliff):
+    // collinear runs (<= 1px) always trigger repair; near-parallel runs (<= 4px)
+    // trigger bounded, retreat-free repair so we never trade a slight parallel
+    // graze for a spaghetti detour.
+    let overlap = false, collinear = false;
     if (!collision && checkTracks) {
-      const avoid = [...borders(from), ...borders(to), ...settled];
-      collision = edge.segments.some(seg => avoid.some(other => sharesRun(seg.p0, seg.p1, other.p0, other.p1)));
+      const borderAvoid = checkBorders ? [...borders(from), ...borders(to)] : [];
+      const borderHit = borderAvoid.length && edge.segments.some(seg => borderAvoid.some(other => sharesRun(seg.p0, seg.p1, other.p0, other.p1, COLLINEAR_GAP, 4)));
+      collinear = edge.segments.some(seg => settled.some(other => sharesRun(seg.p0, seg.p1, other.p0, other.p1, COLLINEAR_GAP, 4)));
+      const nearPar = !borderHit && !collinear && polishFlow && !isBack &&
+        edge.segments.some(seg => settled.some(other => sharesRun(seg.p0, seg.p1, other.p0, other.p1, EDGE_CLEAR, 8)));
+      collision = borderHit || collinear || nearPar;
+      overlap = collinear || nearPar;
     }
     const jog = straighten && !redirect && !isBack && lateral && edge.segments.length > 2 &&
-      Math.abs(edge.start[lateral] - edge.end[lateral]) < STRAIGHTEN_GAP &&
+      !moved?.has(edge.to) && !forkTargets?.has(edge.to) &&
+      (moved?.has(edge.from) || Math.abs(edge.start[lateral] - edge.end[lateral]) < STRAIGHTEN_GAP) &&
       edge.segments.every(seg => coordinate(seg.p0) <= coordinate(seg.p1) + .001);
     // Try simple alternatives for lateral reversals even on long routes. Never
     // use the expensive detour search just to improve an already valid edge.
@@ -464,15 +559,47 @@ export function repairRoutes(geometry, redirects = new Map(), { board = false } 
     }
     const boardPorts = board && { insideFrom: toAncestors.has(from.id), insideTo: fromAncestors.has(to.id),
       fromPorts: ports.get(from.id) ?? [], toPorts: ports.get(to.id) ?? [] };
-    const forward = ((projectForward && redirect) || jog || polish) && !isBack && faces && {
-      exit: faces[0], enter: faces[1], straightOnly: !!jog && !polish, coordinate, lateral,
-      maxBends: hook ? 2 : polish ? 1 : undefined, refine: polishFlow,
-      siblings: geometry.edges.filter(other => other !== edge && other.from === from.id && other.style !== 'invisible' &&
-        !pending.has(other.id)).flatMap(other => other.segments) };
-    const route = (clearOf, rule) => shortest(from, to, [...obstacles, ...titles, ...labelObstacles], occupied ?? occupiedOf(), geometry.type,
-      { w: geometry.width, h: geometry.height }, edge.labelRect, !redirect, isBack, frameSides, arrivals, clearOf, lanes, boardPorts, rule);
-    const replacement = (forward && (route(forwardRuns, forward) || (redirect && route([], forward)))) ||
-      (collision && ((forwardRuns.length && route(forwardRuns)) || route([])));
+    // Keep arrowheads and departure ports separated on every node, not only state-diagram terminals.
+    const toPorts = !board && !to.frame ? geometry.edges
+      .filter(other => other !== edge && other.to === to.id && other.end && other.style !== 'invisible' && !pending.has(other.id))
+      .map(other => other.end) : null;
+    const toStems = straighten && !to.frame ? geometry.edges
+      .filter(other => other !== edge && other.from === to.id && other.start && other.style !== 'invisible' && !pending.has(other.id))
+      .map(other => other.start) : null;
+    const fromPorts = !board && !from.frame ? geometry.edges
+      .filter(other => other !== edge && other.from === from.id && other.start && other.style !== 'invisible' && !pending.has(other.id))
+      .map(other => other.start) : null;
+    const portGuard = (toPorts?.length || toStems?.length || fromPorts?.length) ? {
+      toPorts, toStems, fromPorts, toClear: Math.min(PORT_CLEAR, Math.max(4.5, Math.min(to.w, to.h) * .45)),
+    } : null;
+    const siblings = geometry.edges.filter(other => other !== edge && other.from === from.id && other.style !== 'invisible' &&
+      !pending.has(other.id)).flatMap(other => other.segments);
+    const baseForward = ((projectForward && (redirect || overlap)) || jog || polish) && !isBack && faces && {
+      exit: faces[0], enter: faces[1], straightOnly: !!jog && !polish && !overlap, coordinate, lateral,
+      refine: polishFlow, siblings,
+      straightMargin: moved?.has(edge.from) && Math.abs(edge.start[lateral] - edge.end[lateral]) >= STRAIGHTEN_GAP
+        ? Math.min(14, (lateral === 'x' ? to.w : to.h) * .2) : 6,
+    };
+    const occAll = occupied ?? occupiedOf();
+    const obsAll = [...obstacles, ...titles, ...labelObstacles];
+    const route = (clearOf, rule, guard = portGuard) => shortest(from, to, obsAll, occAll, geometry.type,
+      { w: geometry.width, h: geometry.height }, edge.labelRect, !redirect, isBack, frameSides, arrivals, clearOf, lanes, boardPorts, rule, guard);
+    let replacement = null;
+    if (overlap && baseForward) {
+      // Staged bounded separation: first try 0-retreat 0-crossing, then allow crossings with
+      // tight retreat cap and no exhaustive detour; relax 12px track gap to 4.05px EDGE_CLEAR
+      // before falling back to a capped detour for true collinearity.
+      const capBends = Math.min(4, Math.max(2, original?.bends ?? 2));
+      replacement = route(forwardRuns, { ...baseForward, maxBends: capBends, strictClear: true, noDetour: true })
+        || route(forwardRuns, { ...baseForward, maxBends: undefined, maxRetreat: TRACK_GAP, strictClear: true, noDetour: true })
+        || route([], { ...baseForward, maxBends: undefined, maxRetreat: TRACK_GAP, strictClear: true, noDetour: true })
+        || (collinear && route([], { ...baseForward, maxBends: undefined, maxRetreat: TRACK_GAP, cappedDetour: true }))
+        || (collinear && route([], { ...baseForward, maxBends: undefined, cappedDetour: true }));
+    } else {
+      const forward = baseForward && { ...baseForward, maxBends: hook ? 2 : polish ? 1 : (jog && !redirect) ? 0 : undefined };
+      replacement = (forward && (route(forwardRuns, forward) || (redirect && route([], forward)) || (redirect && route([], forward, null)))) ||
+        (collision && !overlap && ((forwardRuns.length && route(forwardRuns)) || route([]) || route([], undefined, null)));
+    }
     if (replacement && (collision || !original || routeQuality(replacement.segments, lateral).cost < original.cost - .01)) {
       pending.delete(edge.id);
       if (board) {
@@ -509,9 +636,15 @@ export function placeGraphLabels(geometry, measure) {
       const steps = Math.min(128, Math.ceil(len / 5));
       for (const at of [t, ...Array.from({ length: steps }, (_, i) => (i + .5) / steps)]) {
         const p = { x: p0.x + dx * at, y: p0.y + dy * at };
-        const cost = Math.hypot(p.x - center.x, p.y - center.y);
-        if (cost >= score) continue;
         const box = { ...r, x: p.x - r.w / 2, y: p.y - r.h / 2 };
+        // Prefer keeping a label chip inside the straight run rather than hanging past a corner.
+        const overhang = Math.abs(dy) < .01
+          ? Math.max(0, Math.min(p0.x, p1.x) - box.x) + Math.max(0, box.x + box.w - Math.max(p0.x, p1.x))
+          : Math.abs(dx) < .01
+            ? Math.max(0, Math.min(p0.y, p1.y) - box.y) + Math.max(0, box.y + box.h - Math.max(p0.y, p1.y))
+            : 0;
+        const cost = Math.hypot(p.x - center.x, p.y - center.y) + overhang * 4;
+        if (cost >= score) continue;
         if (!fits(box) || blockers.some(b => overlaps(box, b)) || paths.some((path, j) => j !== index && pathHits(path, box))) continue;
         best = box;
         score = cost;
