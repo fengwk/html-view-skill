@@ -384,7 +384,7 @@
     "deps": [
       "diagram/shapes"
     ],
-    "bytes": 14317
+    "bytes": 14835
   },
   "diagram/graph": {
     "file": "units/diagram/graph.js",

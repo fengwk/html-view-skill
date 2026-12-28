@@ -2039,7 +2039,8 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
         // 进目标侧顶点会变成「横→竖→横」的 Z 形台阶。
         const srcRect = src.isFrame ? null : endRect(src);
         const ahead = !!srcRect && isDiamondNode(src.item)
-          && ((src.side === 'right' && cx > srcRect.x + srcRect.w + 16) || (src.side === 'left' && cx < srcRect.x - 16));
+          && ((src.side === 'right' && cx >= srcRect.x + srcRect.w + MIN_STUB)
+            || (src.side === 'left' && cx <= srcRect.x - MIN_STUB));
         if (ahead || (lane > rect.x + 16 && lane < rect.x + rect.w - 16)) {
           tgt.side = 'top';
           tgt.hardCross = cx;

@@ -1663,6 +1663,7 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 		const HOP_R = 5;
 		const PORT_GAP = 16;
 		const SIDE_STUB = 10;
+		const MIN_STUB = 4;
 		const LOOP_EXT = 24;
 		const KAPPA = .5522847498;
 		const isFlowSide = (side) => side === "top" || side === "bottom";
@@ -1947,7 +1948,7 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 				const lane = endCenterX(src);
 				const cx = rect.x + rect.w / 2;
 				const srcRect = src.isFrame ? null : endRect(src);
-				if (!!srcRect && isDiamondNode(src.item) && (src.side === "right" && cx > srcRect.x + srcRect.w + 16 || src.side === "left" && cx < srcRect.x - 16) || lane > rect.x + 16 && lane < rect.x + rect.w - 16) {
+				if (!!srcRect && isDiamondNode(src.item) && (src.side === "right" && cx >= srcRect.x + srcRect.w + MIN_STUB || src.side === "left" && cx <= srcRect.x - MIN_STUB) || lane > rect.x + 16 && lane < rect.x + rect.w - 16) {
 					tgt.side = "top";
 					tgt.hardCross = cx;
 					tgt.pref = adjacentX(route, "tgt");

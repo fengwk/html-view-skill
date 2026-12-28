@@ -98,6 +98,23 @@ function cornerHook(points, box, axis) {
 	const d = lead[axis] - port[axis];
 	return d * (next[axis] - turn[axis]) < 0 && (d * (next[axis] - port[axis]) < 0 || hits(turn, next, expand(box, 12)));
 }
+function routeQuality(segments, lateral) {
+	let length = 0, travel = 0, bends = 0, previous;
+	for (const { p0, p1 } of segments) {
+		length += distance(p0, p1);
+		travel += Math.abs(p1[lateral] - p0[lateral]);
+		const axis = Math.abs(p0.x - p1.x) < .01 ? "y" : Math.abs(p0.y - p1.y) < .01 ? "x" : null;
+		if (!axis) continue;
+		if (previous && previous !== axis) bends++;
+		previous = axis;
+	}
+	const excess = travel - Math.abs(segments.at(-1).p1[lateral] - segments[0].p0[lateral]);
+	return {
+		bends,
+		excess,
+		cost: length + bends * 16 + excess
+	};
+}
 function shortest(from, to, obstacles, occupied, type, bounds, label, original, back, frameSides, arrivals, clearOf = [], lanes = {
 	x: [],
 	y: []
@@ -224,7 +241,9 @@ function shortest(from, to, obstacles, occupied, type, bounds, label, original, 
 			}
 			if (forward?.maxBends != null && crossingPenalty) return;
 			const retreat = forward ? segments.reduce((sum, seg) => sum + Math.max(0, forward.coordinate(seg.p0) - forward.coordinate(seg.p1)), 0) : 0;
-			const flowCost = cost + crossingPenalty * 240 + retreat * 6;
+			if (forward?.maxBends != null && retreat > .001) return;
+			const excess = forward?.refine ? routeQuality(segments, forward.lateral).excess : 0;
+			const flowCost = cost + crossingPenalty * 240 + retreat * 6 + excess;
 			if (flowCost >= score) return;
 			let labelRect = label;
 			if (label) {
@@ -237,7 +256,7 @@ function shortest(from, to, obstacles, occupied, type, bounds, label, original, 
 					from,
 					to,
 					...obstacles
-				].some((r) => r !== inside && overlaps(box, r)) && (!board || fitsInside(box) && fitsInside({
+				].some((r) => r !== inside && overlaps(box, r)) && (forward?.maxBends == null || !occupied.some((seg) => hits(seg.p0, seg.p1, expand(box, 2)))) && (!board || fitsInside(box) && fitsInside({
 					x: box.x + box.w,
 					y: box.y + box.h
 				}) && box.x >= 0 && box.y >= 0 && box.x + box.w <= bounds.w && box.y + box.h <= bounds.h && !occupied.some((seg) => hits(seg.p0, seg.p1, expand(box, 2))) && !frameSides.some((seg) => hits(seg.p0, seg.p1, box)));
@@ -266,7 +285,7 @@ function shortest(from, to, obstacles, occupied, type, bounds, label, original, 
 					}
 					if (labelRect) break;
 				}
-				if (!labelRect && original && allowed(label)) labelRect = label;
+				if (!labelRect && original && forward?.maxBends == null && allowed(label)) labelRect = label;
 				if (!labelRect) return;
 			}
 			best = {
@@ -614,7 +633,9 @@ function repairRoutes(geometry, redirects = /* @__PURE__ */ new Map(), { board =
 			collision = edge.segments.some((seg) => avoid.some((other) => sharesRun(seg.p0, seg.p1, other.p0, other.p1)));
 		}
 		const jog = straighten && !redirect && !isBack && lateral && edge.segments.length > 2 && Math.abs(edge.start[lateral] - edge.end[lateral]) < 24 && edge.segments.every((seg) => coordinate(seg.p0) <= coordinate(seg.p1) + .001);
-		const polish = polishFlow && !redirect && !isBack && lateral && edge.segments.length >= 3 && edge.segments.length <= 7 && edge.segments.filter(({ p0, p1 }) => Math.abs(p0.x - p1.x) < .01 || Math.abs(p0.y - p1.y) < .01).length >= 3 && Math.abs(edge.end[lateral] - edge.start[lateral]) >= 8 && (Math.abs(edge.segments[0].p1[lateral] - edge.start[lateral]) > .01 || Math.abs(edge.end[lateral] - edge.segments.at(-1).p0[lateral]) > .01);
+		const original = polishFlow && !redirect && !isBack && lateral && edge.segments.length >= 3 ? routeQuality(edge.segments, lateral) : null;
+		const hook = original && original.bends >= 3 && original.excess > .01;
+		const polish = hook || original && original.bends <= 3 && edge.segments.filter(({ p0, p1 }) => Math.abs(p0.x - p1.x) < .01 || Math.abs(p0.y - p1.y) < .01).length >= 3 && Math.abs(edge.end[lateral] - edge.start[lateral]) >= 8 && (Math.abs(edge.segments[0].p1[lateral] - edge.start[lateral]) > .01 || Math.abs(edge.end[lateral] - edge.segments.at(-1).p0[lateral]) > .01);
 		if (!collision && !jog && !polish) {
 			if (checkTracks) settled.push(...edge.segments);
 			continue;
@@ -641,7 +662,7 @@ function repairRoutes(geometry, redirects = /* @__PURE__ */ new Map(), { board =
 			straightOnly: !!jog && !polish,
 			coordinate,
 			lateral,
-			maxBends: polish ? 1 : void 0,
+			maxBends: hook ? 2 : polish ? 1 : void 0,
 			refine: polishFlow,
 			siblings: geometry.edges.filter((other) => other !== edge && other.from === from.id && other.style !== "invisible" && !pending.has(other.id)).flatMap((other) => other.segments)
 		};
@@ -654,7 +675,7 @@ function repairRoutes(geometry, redirects = /* @__PURE__ */ new Map(), { board =
 			h: geometry.height
 		}, edge.labelRect, !redirect, isBack, frameSides, arrivals, clearOf, lanes, boardPorts, rule);
 		const replacement = forward && (route(forwardRuns, forward) || redirect && route([], forward)) || collision && (forwardRuns.length && route(forwardRuns) || route([]));
-		if (replacement) {
+		if (replacement && (collision || !original || routeQuality(replacement.segments, lateral).cost < original.cost - .01)) {
 			pending.delete(edge.id);
 			if (board) {
 				reserve(from, to, replacement.start, replacement.source);
