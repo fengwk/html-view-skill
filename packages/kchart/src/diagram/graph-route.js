@@ -207,7 +207,8 @@ function shortest(from, to, obstacles, occupied, type, bounds, label, original, 
     if (arrivals.some(edge => distance(edge.end, toPort) < TRACK_CLEAR)) return;
     if (portGuard?.toPorts?.some(p => Math.hypot(p.x - toPort.x, p.y - toPort.y) < portGuard.toClear)) return;
     if (portGuard?.toStems?.some(p => Math.hypot(p.x - toPort.x, p.y - toPort.y) < EDGE_CLEAR)) return;
-    if (portGuard?.fromPorts?.some(p => Math.hypot(p.x - fromPort.x, p.y - fromPort.y) < EDGE_CLEAR)) return;
+    if (portGuard?.fromPorts?.some(p => Math.hypot(p.x - fromPort.x, p.y - fromPort.y) < portGuard.fromClear)) return;
+    if (portGuard?.fromArrivals?.some(p => Math.hypot(p.x - fromPort.x, p.y - fromPort.y) < portGuard.fromClear)) return;
     if (distance(fromPort, a) + distance(a, b) + distance(b, toPort) >= score) return;
     const validate = mids => {
       const points = [fromPort, a, ...mids, b, toPort].filter((p, i, all) => !i || distance(p, all[i - 1]) > (board ? 0 : .001));
@@ -248,11 +249,13 @@ function shortest(from, to, obstacles, occupied, type, bounds, label, original, 
       }
       let crossingPenalty = 0;
       if (forward) {
-        const forbidCross = forward.maxBends != null && !forward.allowCrossings;
+        const forbidCross = forward.maxBends != null;
         for (const { p0, p1 } of segments) {
           crossingPenalty += segCrossesCount(p0, p1, occIdx, forbidCross);
           if (forbidCross && crossingPenalty) return;
         }
+      } else if (back && !board) {
+        for (const { p0, p1 } of segments) crossingPenalty += segCrossesCount(p0, p1, occIdx, false);
       }
       // Going upstream to find a gutter makes a hook at the endpoint. Prefer a gutter
       // that can be reached without doubling back, even when the route is longer.
@@ -261,7 +264,7 @@ function shortest(from, to, obstacles, occupied, type, bounds, label, original, 
       const maxRetreat = forward?.maxRetreat ?? (forward?.maxBends != null ? .001 : Infinity);
       if (retreat > maxRetreat) return;
       const excess = forward?.refine ? routeQuality(segments, forward.lateral).excess : 0;
-      const flowCost = cost + crossingPenalty * 240 + retreat * 6 + excess;
+      const flowCost = cost + crossingPenalty * (forward ? 240 : 120) + retreat * 6 + excess;
       if (flowCost >= score) return;
       let labelRect = label;
       if (label) {
@@ -521,10 +524,10 @@ export function repairRoutes(geometry, redirects = new Map(), { board = false, m
     // collinear runs (<= 1px) always trigger repair; near-parallel runs (<= 4px)
     // trigger bounded, retreat-free repair so we never trade a slight parallel
     // graze for a spaghetti detour.
-    let overlap = false, collinear = false;
+    let overlap = false, collinear = false, borderHit = false;
     if (!collision && checkTracks) {
       const borderAvoid = checkBorders ? [...borders(from), ...borders(to)] : [];
-      const borderHit = borderAvoid.length && edge.segments.some(seg => borderAvoid.some(other => sharesRun(seg.p0, seg.p1, other.p0, other.p1, COLLINEAR_GAP, 4)));
+      borderHit = Boolean(borderAvoid.length && edge.segments.some(seg => borderAvoid.some(other => sharesRun(seg.p0, seg.p1, other.p0, other.p1, COLLINEAR_GAP, 4))));
       collinear = edge.segments.some(seg => settled.some(other => sharesRun(seg.p0, seg.p1, other.p0, other.p1, COLLINEAR_GAP, 4)));
       const nearPar = !borderHit && !collinear && polishFlow && !isBack &&
         edge.segments.some(seg => settled.some(other => sharesRun(seg.p0, seg.p1, other.p0, other.p1, EDGE_CLEAR, 8)));
@@ -569,8 +572,13 @@ export function repairRoutes(geometry, redirects = new Map(), { board = false, m
     const fromPorts = !board && !from.frame ? geometry.edges
       .filter(other => other !== edge && other.from === from.id && other.start && other.style !== 'invisible' && !pending.has(other.id))
       .map(other => other.start) : null;
-    const portGuard = (toPorts?.length || toStems?.length || fromPorts?.length) ? {
-      toPorts, toStems, fromPorts, toClear: Math.min(PORT_CLEAR, Math.max(4.5, Math.min(to.w, to.h) * .45)),
+    const fromArrivals = straighten && !from.frame ? geometry.edges
+      .filter(other => other !== edge && other.to === from.id && other.end && other.style !== 'invisible' && !pending.has(other.id))
+      .map(other => other.end) : null;
+    const portGuard = (toPorts?.length || toStems?.length || fromPorts?.length || fromArrivals?.length) ? {
+      toPorts, toStems, fromPorts, fromArrivals,
+      toClear: Math.min(PORT_CLEAR, Math.max(4.5, Math.min(to.w, to.h) * .45)),
+      fromClear: edge.startArrow ? Math.min(PORT_CLEAR, Math.max(4.5, Math.min(from.w, from.h) * .45)) : EDGE_CLEAR,
     } : null;
     const siblings = geometry.edges.filter(other => other !== edge && other.from === from.id && other.style !== 'invisible' &&
       !pending.has(other.id)).flatMap(other => other.segments);
@@ -588,17 +596,19 @@ export function repairRoutes(geometry, redirects = new Map(), { board = false, m
     if (overlap && baseForward) {
       // Staged bounded separation: first try 0-retreat 0-crossing, then allow crossings with
       // tight retreat cap and no exhaustive detour; relax 12px track gap to 4.05px EDGE_CLEAR
-      // before falling back to a capped detour for true collinearity.
+      // before falling back to a capped detour (and unconstrained repair) for true collinearity.
       const capBends = Math.min(4, Math.max(2, original?.bends ?? 2));
       replacement = route(forwardRuns, { ...baseForward, maxBends: capBends, strictClear: true, noDetour: true })
         || route(forwardRuns, { ...baseForward, maxBends: undefined, maxRetreat: TRACK_GAP, strictClear: true, noDetour: true })
         || route([], { ...baseForward, maxBends: undefined, maxRetreat: TRACK_GAP, strictClear: true, noDetour: true })
+        || (collinear && route([], { ...baseForward, maxBends: undefined, maxRetreat: TRACK_GAP, strictClear: true, cappedDetour: true }))
         || (collinear && route([], { ...baseForward, maxBends: undefined, maxRetreat: TRACK_GAP, cappedDetour: true }))
-        || (collinear && route([], { ...baseForward, maxBends: undefined, cappedDetour: true }));
+        || (collinear && route([], { ...baseForward, maxBends: undefined, cappedDetour: true }))
+        || ((collinear || borderHit) && ((forwardRuns.length && route(forwardRuns)) || route([]) || (borderHit && route([], undefined, null))));
     } else {
       const forward = baseForward && { ...baseForward, maxBends: hook ? 2 : polish ? 1 : (jog && !redirect) ? 0 : undefined };
       replacement = (forward && (route(forwardRuns, forward) || (redirect && route([], forward)) || (redirect && route([], forward, null)))) ||
-        (collision && !overlap && ((forwardRuns.length && route(forwardRuns)) || route([]) || route([], undefined, null)));
+        (collision && (!overlap || collinear) && ((forwardRuns.length && route(forwardRuns)) || route([]) || route([], undefined, null)));
     }
     if (replacement && (collision || !original || routeQuality(replacement.segments, lateral).cost < original.cost - .01)) {
       pending.delete(edge.id);
@@ -617,8 +627,8 @@ export function placeGraphLabels(geometry, measure) {
   const { nodes, frames, edges, width, height } = geometry;
   const titles = frames.map(f => f.titleRect).filter(r => r?.w && r.h);
   const paths = edges.map(edge => edge.style === 'invisible' ? [] : edge.segments.flatMap(seg => {
-    if (['x', 'y'].some(key => [seg.c1, seg.c2, seg.p1].every(p => Math.abs(p[key] - seg.p0[key]) < 1e-8))) return [seg];
-    return Array.from({ length: 12 }, (_, i) => straight(curvePoint(seg, i / 12), curvePoint(seg, (i + 1) / 12)));
+    if (['x', 'y'].some(key => [seg.c1, seg.c2, seg.p1].every(p => Math.abs(p[key] - seg.p0[key]) < 1e-8))) return [{ ...seg, straight: true }];
+    return Array.from({ length: 12 }, (_, i) => ({ ...straight(curvePoint(seg, i / 12), curvePoint(seg, (i + 1) / 12)), straight: false }));
   }));
   const pathHits = (path, box) => path.some(seg => hits(seg.p0, seg.p1, box));
   const fits = box => box.x >= 0 && box.y >= 0 && box.x + box.w <= width && box.y + box.h <= height;
@@ -627,8 +637,9 @@ export function placeGraphLabels(geometry, measure) {
     if (!r || !paths[index].length) return;
     const center = { x: r.x + r.w / 2, y: r.y + r.h / 2 };
     const blockers = [...nodes, ...titles, ...edges.flatMap(e => e !== edge && e.labelRect ? [e.labelRect] : [])];
+    const hostSegs = paths[index].some(seg => seg.straight) ? paths[index].filter(seg => seg.straight) : paths[index];
     let best = null, score = Infinity;
-    for (const { p0, p1 } of paths[index]) {
+    for (const { p0, p1 } of hostSegs) {
       const dx = p1.x - p0.x, dy = p1.y - p0.y;
       const len = Math.hypot(dx, dy);
       if (!len) continue;

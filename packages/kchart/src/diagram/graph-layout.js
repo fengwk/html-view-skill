@@ -150,8 +150,7 @@ function balanceDecisions(source, options, base) {
     base.edges.filter(e => e.from === n.id && !e.reversed && !e.self && e.style !== 'invisible').length === 2)) return base;
   const moved = new Set(), forkTargets = new Set();
   const state = { moved, forkTargets, changed: false, margin: Math.min(TRACK_GAP, Math.max(0, (options.width ?? Infinity) - base.width)) };
-  const collapsed = collapseFrames(source);
-  const candidate = layoutCore({ ...collapsed, edges: collapsed.edges.map(e => ({ ...e })) }, options, state);
+  const candidate = layoutCore({ ...source, edges: source.edges.map(e => ({ ...e })) }, options, state);
   if (!state.changed || candidate.width > base.width + state.margin + 0.01 || candidate.height > base.height + TRACK_GAP + 0.01) return base;
   repairRoutes(candidate, new Map(), { moved, forkTargets });
   const gains = candidate.edges.map((e, i) => bendCount(base.edges[i]) - bendCount(e));
@@ -1992,9 +1991,11 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
       if (!route.srcEnd.isFrame) pushMap(outRoutes, route.srcEnd.item, route);
       if (!route.tgtEnd.isFrame) pushMap(inRoutes, route.tgtEnd.item, route);
     }
-    // Real nodes live strictly on even ranks; an adjacent-rank edge has only an odd-rank
-    // placeholder (label or 4px dummy) and no real intermediate ranks.
-    const spansRealRank = (route) => route.mids.some((item) => item.rank % 2 === 0);
+    // Real nodes live strictly on even ranks; an adjacent-rank edge has rank span 2 and at most
+    // an odd-rank placeholder (label or 4px dummy). Check endpoint rank span too because
+    // insideForeignFrame may strip intermediate dummies when an unrelated subgraph covers a rank.
+    const spansRealRank = (route) => route.tgtEnd.rankTop - route.srcEnd.rankBottom > 2
+      || route.mids.some((item) => item.rank % 2 === 0);
     const plainMids = (route) => (spansRealRank(route) ? route.mids.filter((item) => item.kind !== 'label') : []);
     // 判断出口看的是“真正的下一站”：标签层紧贴菱形，不能拿标签的位置决定走顶点还是走侧顶点
     const adjacentX = (route, role) => {
@@ -2080,7 +2081,7 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
             movedForks.forkTargets.add(end.id);
             movedForks.changed = true;
           } else if (insideSpan) {
-            route.forkPort = sign * (desired - x) > 0 ? desired : x;
+            route.forkPort = desired;
             movedForks.forkTargets.add(end.id);
             movedForks.changed = true;
           }
@@ -2233,7 +2234,7 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
       'rect', 'rounded', 'stadium', 'fr-rect', 'cyl', 'lin-cyl', 'h-cyl',
       'div-rect', 'win-pane', 'lin-rect', 'st-rect', 'tag-rect', 'doc', 'docs',
       'lin-doc', 'tag-doc', 'notch-rect', 'notch-pent', 'browser', 'console',
-      'datastore', 'folder', 'note', 'state', 'collapsed',
+      'datastore', 'folder', 'note', 'state',
     ]);
     if (model.type === 'flowchart' && model.variant !== 'agentflow') {
       const backSidesByItem = new Map();
@@ -2250,8 +2251,9 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
       const claimedSpans = new Map();
       for (const [item, list] of outRoutes) {
         if (list.length < 2 || item.node?.block || isDiamondNode(item)) continue;
-        const flowShape = flowOutlineName(item.node?.shape || 'rect') || 'rect';
-        if (!BOX_FLANK_SHAPES.has(flowShape) || shapeGlyphBox(flowShape, 1, 1, direction)) continue;
+        if (item.node?.kind && item.node.kind !== 'node' && !item.node.shape) continue;
+        const flowShape = item.node?.shape ? flowOutlineName(item.node.shape) : 'rect';
+        if (!flowShape || !BOX_FLANK_SHAPES.has(flowShape) || shapeGlyphBox(flowShape, 1, 1, direction)) continue;
         const rect = tbRectOf(item);
         const busyBack = backSidesByItem.get(item);
         const incoming = inRoutes.get(item) || [];
@@ -2285,7 +2287,14 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
             const r = tbRectOf(other);
             return r.x < hi + 8 && r.x + r.w > lo - 8;
           });
-          if (blockedItem) continue;
+          const blockedFrame = [...clusters.values()].some((cluster) => {
+            if (isDescendantOf(item.cluster, cluster)) return false;
+            const range = frameRankRanges.get(cluster.id);
+            if (!range || range.top > item.rank || range.bottom < item.rank) return false;
+            const fr = frameRectOf(cluster);
+            return fr && fr.x < hi + 8 && fr.x + fr.w > lo - 8;
+          });
+          if (blockedItem || blockedFrame) continue;
           if (spans.some((s) => s.lo < hi + 8 && s.hi > lo - 8)) continue;
           route.srcEnd.side = side;
           route.srcEnd.hardCross = 0;
@@ -2380,7 +2389,6 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
           const rightSpread = (groups.get(keyOf('right'))?.length || 0) > 1;
           if (leftSpread) min = Math.max(min, center - 0.2 * len);
           if (rightSpread) max = Math.min(max, center + 0.2 * len);
-          half = Math.min(center - min, max - center);
         } else {
           const topSpread = (groups.get(keyOf('top'))?.length || 0) > 1;
           const botSpread = (groups.get(keyOf('bottom'))?.length || 0) > 1;
@@ -2388,6 +2396,8 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
           if (botSpread) max = Math.min(max, 0.2 * len);
         }
       }
+      const spanMid = (min + max) / 2;
+      const spanHalf = Math.max(0, (max - min) / 2);
       const n = list.length;
       const gap = n > 1 ? Math.min(PORT_GAP, (max - min) / Math.max(1, n - 1)) : PORT_GAP;
       const items = list.map((request) => ({
@@ -2472,9 +2482,9 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
       // 狭窄节点装不下锚点与其余端口时，整组重新排布；不能让兜底端口覆盖已占位置。
       if (crowded) {
         const order = items.slice().sort((a, b) => a.want - b.want || heading(a) - heading(b) || a.request.seq - b.request.seq);
-        const packedHalf = Math.min(half, PORT_GAP * (n - 1) / 2);
+        const packedHalf = Math.min(spanHalf, PORT_GAP * (n - 1) / 2);
         order.forEach((item, index) => {
-          item.pos = n === 1 ? fit(center) : center - packedHalf + (2 * packedHalf * index) / (n - 1);
+          item.pos = n === 1 ? fit(center) : fit(spanMid - packedHalf + (2 * packedHalf * index) / (n - 1));
         });
       }
       for (const item of items) if (item.pos == null) item.pos = fit(item.want);
@@ -2486,8 +2496,8 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
       }
       for (const group of clashes.values()) {
         if (group.length < 2) continue;
-        const step = Math.min(PORT_GAP, (2 * half) / Math.max(1, group.length - 1));
-        const start = center - (step * (group.length - 1)) / 2;
+        const step = Math.min(PORT_GAP, (max - min) / Math.max(1, group.length - 1));
+        const start = clampTo(spanMid - (step * (group.length - 1)) / 2, min, max - step * (group.length - 1));
         group
           .slice()
           .sort((a, b) => a.want - b.want || heading(a) - heading(b) || a.request.seq - b.request.seq)
@@ -2537,8 +2547,8 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
         }
         runs.push({ items: run, lo, hi: max });
         if (runs.some((part) => part.items.length && part.lo + (part.items.length - 1) * gap > part.hi + 0.01)) {
-          const packedHalf = Math.min(half, (gap * (n - 1)) / 2);
-          order.forEach((item, index) => { item.pos = center - packedHalf + (2 * packedHalf * index) / (n - 1); });
+          const packedHalf = Math.min(spanHalf, (gap * (n - 1)) / 2);
+          order.forEach((item, index) => { item.pos = fit(spanMid - packedHalf + (2 * packedHalf * index) / (n - 1)); });
         } else {
           for (const part of runs) {
             const count = part.items.length;
@@ -2579,13 +2589,15 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
     // channel instead of detouring through a rank gap. When sharing a flank with
     // an outgoing branch, reserve an upstream port only if it stays clear of top arrivals.
     if (model.type === 'flowchart' && model.variant !== 'agentflow') {
+      const hasFixedGlyph = (item) => Boolean(item && shapeGlyphBox(flowOutlineName(item.node?.shape), 1, 1, direction));
       const outerClear = (item, side) => {
-        if (!item || item.cluster !== root) return false;
+        if (!item || item.cluster !== root || item.node?.block || hasFixedGlyph(item)) return false;
         const sign = side === 'left' ? -1 : 1;
         if (allItems.some((other) => other !== item && other.rank === item.rank
           && sign * (anchorX(other) - anchorX(item)) > 0)) return false;
         for (const cluster of clusters.values()) {
-          if (cluster.topRank <= item.rank && cluster.bottomRank >= item.rank) {
+          const range = frameRankRanges.get(cluster.id);
+          if (range && range.top <= item.rank && range.bottom >= item.rank) {
             const fr = frameRectOf(cluster);
             if (fr && sign * ((fr.x + fr.w / 2) - anchorX(item)) > 0) return false;
           }
@@ -2604,11 +2616,11 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
           route.outerDeparture = srcGroup?.length === 1 && outerClear(route.srcEnd.item, side);
         } else if (list.length === 2) {
           const outgoing = list.find((r) => r.route?.kind === 'forward' && r.end === r.route.srcEnd);
-          if (!outgoing || rect.h * 0.4 < PORT_GAP) continue;
+          if (!outgoing || rect.h * 0.4 < PORT_GAP || rect.h / 2 - PORT_GAP < 9) continue;
           const diamond = isDiamondNode(end.item);
           const topGroup = groups.get(`N${end.id}|top`) || [];
           // Multiple top ports on a diamond slide down the upper slope and collide with hardCross = -PORT_GAP.
-          if (diamond ? topGroup.length > 1 : rect.h / 2 - PORT_GAP < 9) continue;
+          if (diamond && topGroup.length > 1) continue;
           end.hardCross = -PORT_GAP;
           route.outerArrival = true;
           const srcGroup = groups.get(`N${route.srcEnd.id}|${side}`);
@@ -2680,8 +2692,16 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
         }
         const delta = b - a;
         if (Math.abs(delta) < JOG_MIN - 0.01) {
-          if (relocate(route.srcEnd, a - Math.sign(delta) * (JOG_MIN - Math.abs(delta)))) return true;
-          if (relocate(route.tgtEnd, b + Math.sign(delta) * (JOG_MIN - Math.abs(delta)))) return true;
+          const xSrc = a - Math.sign(delta) * (JOG_MIN - Math.abs(delta));
+          if (!laneConflict(route, xSrc, route.srcEnd.rankBottom, route.tgtEnd.rankTop) && relocate(route.srcEnd, xSrc)) {
+            route.lanes[0] = xSrc;
+            return true;
+          }
+          const xTgt = b + Math.sign(delta) * (JOG_MIN - Math.abs(delta));
+          if (!laneConflict(route, xTgt, route.srcEnd.rankBottom, route.tgtEnd.rankTop) && relocate(route.tgtEnd, xTgt)) {
+            route.lanes[1] = xTgt;
+            return true;
+          }
         }
         return false;
       }
@@ -2836,7 +2856,8 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
           || Boolean(route.lateralElbow);
         if (route.kind === 'forward'
           && (route.lanes.length === 2 || (alignedLabel && (unbounded || Math.abs(route.lanes[0] - route.lanes[1]) <= 2 * PORT_GAP)))
-          && !isFlowSide(route.srcEnd.side) && isFlowSide(route.tgtEnd.side) && !route.srcEnd.isFrame) {
+          && !isFlowSide(route.srcEnd.side) && isFlowSide(route.tgtEnd.side) && !route.srcEnd.isFrame
+          && !(route.srcEnd.side === 'right' && route.srcEnd.item.selfLoops?.length)) {
           const [a, b] = route.lanes;
           const outward = route.srcEnd.side === 'right' ? b > a : b < a;
           const lo = Math.min(a, b);
@@ -2849,14 +2870,15 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
           if (outward && (hi - lo <= 2 * PORT_GAP || unbounded) && !blocked) route.lanes[0] = b;
           // 端口落在短头与侧顶点之间（为了不横穿邻居端口而往回让）：短头缩到端口车道，只留一条竖线。
           const sign = route.srcEnd.side === 'right' ? 1 : -1;
-          const vertexX = a - sign * SIDE_STUB;
+          const vertexX = sidePortX(endRect(route.srcEnd), route.srcEnd.shape, route.srcEnd.side, route.srcEnd.pos);
           if (!outward && (b - vertexX) * sign >= MIN_STUB - 0.01
             && !laneConflict(route, b, route.srcEnd.rankBottom, route.tgtEnd.rankTop)) route.lanes[0] = b;
         }
         // 反过来：目标是侧向端口、来线在短头外侧时，短头延长到来线车道：竖线直接下到端口高度再水平进入
         // （L 形），而不是先在层间折到短头车道、再下行、再转进端口。目标同层、水平段经过的位置有节点时不延长。
         if (route.kind === 'forward' && route.lanes.length >= 2 && isFlowSide(route.srcEnd.side)
-          && !isFlowSide(route.tgtEnd.side) && !route.tgtEnd.isFrame) {
+          && !isFlowSide(route.tgtEnd.side) && !route.tgtEnd.isFrame
+          && !(route.tgtEnd.side === 'right' && route.tgtEnd.item.selfLoops?.length)) {
           const last = route.lanes.length - 1;
           const a = route.lanes[last - 1];
           const b = route.lanes[last];
@@ -2900,6 +2922,49 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
           break;
         }
       }
+      // After side-stub extensions settle, separate any same-heading non-flow stubs on the same
+      // flank that still coincide or fall within EDGE_CLEAR (e.g. symmetric ±dy diamond slope ports),
+      // walking inner-to-outer so outer horizontal arms clear inner vertical stems without crossing.
+      for (const list of groups.values()) {
+        const side = list[0].side;
+        if (isFlowSide(side) || list[0].isFrame || list.length < 2) continue;
+        const sign = side === 'left' ? -1 : 1;
+        const owner = list[0].end?.item;
+        if (!owner) continue;
+        for (const dir of [-1, 1]) {
+          const same = list
+            .filter((r) => r.end && r.route?.kind === 'forward' && (r.end.down ? 1 : -1) === dir && r.route.lanes.length >= 2)
+            .map((r) => ({ req: r, end: r.end, route: r.route, idx: r.end === r.route.srcEnd ? 0 : r.route.lanes.length - 1 }));
+          if (same.length < 2) continue;
+          const hasClash = same.some((a, i) => same.some((b, j) => j > i
+            && Math.abs(a.route.lanes[a.idx] - b.route.lanes[b.idx]) < 5));
+          if (!hasClash) continue;
+          same.sort((a, b) => (b.end.pos - a.end.pos) * dir || a.req.seq - b.req.seq);
+          const hitsNeighbor = (x) => realItems.some((other) => {
+            if (other === owner || other.rank !== owner.rank) return false;
+            const r = tbRectOf(other);
+            return x > r.x - 4 && x < r.x + r.w + 4;
+          });
+          const used = [];
+          for (const entry of same) {
+            let x = entry.route.lanes[entry.idx];
+            const peerXs = same.filter((other) => other !== entry).map((other) => other.route.lanes[other.idx]);
+            for (let step = 0; step < 6; step += 1) {
+              const conflict = used.find((u) => Math.abs(x - u) < 5);
+              if (conflict == null) break;
+              let nextX = conflict + sign * TRACK_GAP;
+              if (hitsNeighbor(nextX)) nextX = conflict + sign * 5;
+              // Do not step into another already-extended sibling lane either.
+              while (used.some((u) => Math.abs(nextX - u) < 5) || peerXs.some((p) => Math.abs(nextX - p) < 5 && sign * (p - x) > 0.01)) {
+                nextX += sign * 5;
+              }
+              x = nextX;
+            }
+            entry.route.lanes[entry.idx] = x;
+            used.push(x);
+          }
+        }
+      }
     };
     assignLanes();
     for (let pass = 0; pass < 4; pass += 1) {
@@ -2915,10 +2980,10 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
       for (const route of routes) {
         const { srcEnd, tgtEnd, lanes } = route;
         if (route.kind !== 'forward' || lanes.length !== 2 || srcEnd.isFrame || tgtEnd.isFrame
-          || srcEnd.side !== 'bottom' || spansRealRank(route)
-          || srcEnd.item.cluster !== tgtEnd.item.cluster) continue;
+          || srcEnd.side !== 'bottom' || spansRealRank(route)) continue;
         // 源端底部单端口直连目标侧边（1 弯 L 形）：把单端口放回源节点中点，不偏挂在角上。
         if (!isFlowSide(tgtEnd.side)) {
+          if (srcEnd.item.cluster !== tgtEnd.item.cluster) continue;
           if (Math.abs(lanes[0] - lanes[1]) >= 0.01 || srcEnd.hardCross != null || srcEnd.item.node.block
             || srcEnd.outward || endSlots.get(srcEnd).items.length !== 1) continue;
           const target = endCenterX(srcEnd);
@@ -2979,6 +3044,35 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
         lowerGapTargets.add(route.tgtEnd.item);
       }
     }
+    const wantsLowerGap = new Set();
+    for (const route of routes) {
+      if (route.kind !== 'forward' || route.lanes.length !== 2 || route.srcEnd.isFrame || route.tgtEnd.isFrame
+        || Math.abs(route.lanes[1] - route.lanes[0]) < 0.01
+        || route.tgtEnd.rankTop - route.srcEnd.rankBottom !== 2) continue;
+      const inCount = inRoutes.get(route.tgtEnd.item)?.length || 0;
+      const outCount = outRoutes.get(route.srcEnd.item)?.length || 0;
+      if (inCount > outCount || (inCount > 1 && outCount <= inCount && lowerGapTargets.has(route.tgtEnd.item))) {
+        wantsLowerGap.add(route);
+      }
+    }
+    // Do not split sibling outgoing branches of the same source across upper and lower gaps when
+    // doing so would make the upper sibling's track cross the lowered route's vertical drop (or vice versa).
+    const lowersTrack = (route) => {
+      if (!wantsLowerGap.has(route)) return false;
+      const [x0, x1] = route.lanes;
+      const rLo = Math.min(x0, x1), rHi = Math.max(x0, x1);
+      const siblings = outRoutes.get(route.srcEnd.item) || [];
+      for (const other of siblings) {
+        if (other === route || wantsLowerGap.has(other) || other.lanes.length < 2) continue;
+        if (Math.abs(other.lanes[1] - other.lanes[0]) < 0.01) continue;
+        if (gapBelow(other, other.stops[0]) !== route.srcEnd.rankBottom) continue;
+        const oLo = Math.min(other.lanes[0], other.lanes[1]), oHi = Math.max(other.lanes[0], other.lanes[1]);
+        if ((x0 > oLo + 0.01 && x0 < oHi - 0.01) || (other.lanes[1] > rLo + 0.01 && other.lanes[1] < rHi - 0.01)) {
+          return false;
+        }
+      }
+      return true;
+    };
     for (const route of routes) {
       route.tracks = [];
       if (route.kind === 'forward') {
@@ -2990,14 +3084,7 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
           let gap = gapBelow(route, route.stops[i]);
           // Group adjacent-rank fan-in tracks into the lower gap above the shared target so
           // orderTracks can nest unlabelled and labelled arrivals together without crossings.
-          if (route.lanes.length === 2 && !route.srcEnd.isFrame && !route.tgtEnd.isFrame
-            && route.tgtEnd.rankTop - route.srcEnd.rankBottom === 2) {
-            const inCount = inRoutes.get(route.tgtEnd.item)?.length || 0;
-            const outCount = outRoutes.get(route.srcEnd.item)?.length || 0;
-            if (inCount > outCount || (inCount > 1 && outCount <= inCount && lowerGapTargets.has(route.tgtEnd.item))) {
-              gap = route.tgtEnd.rankTop - 1;
-            }
-          }
+          if (i === 0 && lowersTrack(route)) gap = route.tgtEnd.rankTop - 1;
           route.tracks.push(trackAt(gap, route, i));
         }
       } else {

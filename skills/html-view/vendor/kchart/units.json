@@ -366,7 +366,7 @@
       "diagram/graph-route",
       "diagram/shapes"
     ],
-    "bytes": 80913
+    "bytes": 83088
   },
   "diagram/graph-parse": {
     "file": "units/diagram/graph-parse.js",
@@ -384,7 +384,7 @@
     "deps": [
       "diagram/shapes"
     ],
-    "bytes": 17799
+    "bytes": 18377
   },
   "diagram/graph": {
     "file": "units/diagram/graph.js",

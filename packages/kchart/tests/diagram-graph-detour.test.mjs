@@ -2,7 +2,7 @@ import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { parseGraph } from '../src/diagram/graph-parse.js';
 import { layoutGraph } from '../src/diagram/graph-layout.js';
-import { repairRoutes } from '../src/diagram/graph-route.js';
+import { repairRoutes, placeGraphLabels } from '../src/diagram/graph-route.js';
 import { inspectDiagram } from './helpers/conformance.mjs';
 
 // Count changes of axis, not cubic segments: each rounded elbow has its own cubic.
@@ -251,6 +251,136 @@ test('wide single-port bent branches stay centred without a width cliff', () => 
     const node = g.nodes.find(n => n.id === 'H');
     assert.ok(Math.abs(edge.end.x - (node.x + node.w / 2)) < .01, `len=${len} offCenter=${edge.end.x - (node.x + node.w / 2)}`);
   }
+});
+
+test('collinear repair runs when nodes > 30 even without forward projection', () => {
+  const nodes = Array.from({ length: 32 }, (_, i) => ({
+    id: `N${i}`, x: (i % 8) * 120 + 20, y: Math.floor(i / 8) * 100 + 20, w: 60, h: 36, lines: [`N${i}`],
+  }));
+  const seg = (x1, y1, x2, y2) => ({ p0: { x: x1, y: y1 }, c1: { x: x1, y: y1 }, c2: { x: x2, y: y2 }, p1: { x: x2, y: y2 } });
+  const geom = {
+    type: 'flowchart', direction: 'TB', width: 1000, height: 500,
+    model: { variant: 'agentflow', nodes, edges: [] },
+    nodes, frames: [], labels: [],
+    edges: [
+      { id: 'e0', from: 'N0', to: 'N8', start: { x: 50, y: 56 }, end: { x: 50, y: 120 }, segments: [seg(50, 56, 50, 120)] },
+      { id: 'e1', from: 'N1', to: 'N9', start: { x: 170, y: 56 }, end: { x: 170, y: 120 }, segments: [seg(170, 56, 50, 56), seg(50, 56, 50, 120), seg(50, 120, 170, 120)] },
+    ],
+  };
+  const before = JSON.stringify(geom.edges[1].segments);
+  repairRoutes(geom);
+  assert.notEqual(JSON.stringify(geom.edges[1].segments), before);
+});
+
+test('outer return skips fixed-glyph labels and respects sibling subgraph frames', () => {
+  for (const shape of ['fork', 'cross-circ']) for (const dir of ['TB', 'BT']) {
+    const src = `flowchart ${dir}\nA["起点"] --> F@{ shape: ${shape}, label: "并发分叉控制点" }\nF --> B["任务一"]\nF --> C["任务二"]\nF --> D["任务三"]\nD --> F`;
+    assert.deepEqual(inspectDiagram(src, { width: 640, lang: 'zh' }), { diagnostics: [], geometry: [] }, `${shape} ${dir}`);
+  }
+  const withSub = `flowchart TB\nA["起点"] --> M["中间"] --> B["终点"] --> A\nsubgraph Sub["右侧子图"]\n  S1["一"] --> S2["二"] --> S3["三"]\nend\nA --> S1`;
+  assert.deepEqual(inspectDiagram(withSub, { width: 800, lang: 'zh' }), { diagnostics: [], geometry: [] });
+});
+
+test('LR/RL right-flank self-loops block side-stub extension across loop labels', () => {
+  for (const dir of ['LR', 'RL']) {
+    for (const extra of ['', '\nB --> B']) {
+      const src = `flowchart ${dir}\nA["入口"] --> B{"判断"}\nB -->|自环1| B${extra}\nB -->|左| C["左分支"]\nB -->|右| E["右分支"]\nE -->|重试| B`;
+      assert.deepEqual(inspectDiagram(src, { width: 640, lang: 'zh' }), { diagnostics: [], geometry: [] }, `${dir}${extra ? ' 2-loop' : ''}`);
+    }
+  }
+});
+
+test('placeGraphLabels keeps labels on straight runs instead of snapping onto 90-degree corner chords', () => {
+  const s = (x0, y0, x1, y1) => ({ p0: { x: x0, y: y0 }, c1: { x: x0, y: y0 }, c2: { x: x1, y: y1 }, p1: { x: x1, y: y1 } });
+  const corner = { p0: { x: 124, y: 100 }, c1: { x: 127.3, y: 100 }, c2: { x: 130, y: 102.7 }, p1: { x: 130, y: 106 } };
+  const labelRect = { x: 98, y: 89, w: 40, h: 22 };
+  const geom = {
+    type: 'flowchart', width: 300, height: 300, nodes: [], frames: [],
+    labels: [{ edge: 'e0', ...labelRect }],
+    edges: [{ id: 'e0', labelRect: { ...labelRect }, segments: [s(100, 100, 124, 100), corner, s(130, 106, 130, 150)] }],
+  };
+  placeGraphLabels(geom, () => 40);
+  const r = geom.edges[0].labelRect;
+  const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+  assert.ok(Math.abs(cx - 130) < .1 && cy >= 117 && cy <= 139, `snapped off straight run: (${cx}, ${cy})`);
+});
+
+test('fan-in lower-gap grouping never splits same-source siblings into self-crossings', () => {
+  const body = `S["Source"] --> L["Left"]\nS --> M1["Mid1"]\nS --> R["Right"]\nS --> T["Target"]\nX1 --> T\nX2 --> T\nX3 --> T\nX4 --> T\nX5 --> T`;
+  const g = flow(body, 'TB');
+  const fromS = g.edges.filter(e => e.from === 'S');
+  const segs = fromS.flatMap(e => e.segments
+    .filter(s => s.kind !== 'corner' && s.kind !== 'jump')
+    .map(s => ({ edge: e.to, p0: s.p0, p1: s.p1 })));
+  for (let i = 0; i < segs.length; i += 1) {
+    for (let j = i + 1; j < segs.length; j += 1) {
+      if (segs[i].edge === segs[j].edge) continue;
+      const a = segs[i], b = segs[j];
+      const ah = Math.abs(a.p0.y - a.p1.y) < .01, bh = Math.abs(b.p0.y - b.p1.y) < .01;
+      if (ah === bh) continue;
+      const [h, v] = ah ? [a, b] : [b, a];
+      const x = v.p0.x, y = h.p0.y;
+      assert.ok(!(x > Math.min(h.p0.x, h.p1.x) + 1 && x < Math.max(h.p0.x, h.p1.x) - 1
+        && y > Math.min(v.p0.y, v.p1.y) + 1 && y < Math.max(v.p0.y, v.p1.y) - 1),
+      `sibling crossing between S->${h.edge} and S->${v.edge}`);
+    }
+  }
+  const hY = (to) => fromS.find(e => e.to === to).segments.find(s => s.kind !== 'corner' && s.kind !== 'jump' && Math.abs(s.p0.y - s.p1.y) < .01).p0.y;
+  assert.ok(hY('T') < hY('R'), `outer S->T (${hY('T')}) must nest above inner S->R (${hY('R')})`);
+  assert.deepEqual(inspectDiagram(`flowchart TB\n${body}`, { width: 800, lang: 'en' }), { diagnostics: [], geometry: [] });
+});
+
+test('crowded diamond side ports stay within the narrowed slope window and stagger symmetric stubs', () => {
+  const crowded = `T1 --> D{"Decide123"}\nT2 --> D\nT3 --> D\nD --> B1\nD --> B2\nD --> B3\nB1 --> R1 --> D\nB1 --> R2 --> D\nB2 --> R3 --> D\nB2 --> R4 --> D\nB3 --> R5 --> D\nB3 --> R6 --> D`;
+  assert.deepEqual(inspectDiagram(`flowchart TB\n${crowded}`, { width: 800, lang: 'en' }), { diagnostics: [], geometry: [] });
+  const stateChoice = `stateDiagram-v2
+  [*] --> S0
+  S0 --> S1
+  S0 --> S3 : skip
+  S1 --> S2
+  S2 --> S3
+  state S3 <<choice>>
+  S3 --> S4
+  S3 --> S5
+  S4 --> S6
+  S5 --> S6
+  S6 --> [*]`;
+  assert.deepEqual(inspectDiagram(stateChoice, { width: 800, lang: 'en' }), { diagnostics: [], geometry: [] });
+});
+
+test('subgraphs spanning intermediate ranks and cross-subgraph edges keep clear tracks', () => {
+  const skipForeign = `flowchart TB
+  A["Start"] --> B["Mid"] --> C["Next"]
+  A --> D["End"]
+  B --> D
+  C -->|lbl| D
+  subgraph S["Sub"]
+    F1["F1"] --> F2["F2"]
+  end`;
+  assert.deepEqual(inspectDiagram(skipForeign, { width: 800, lang: 'en' }), { diagnostics: [], geometry: [] });
+  const s2s = `flowchart TB
+  S0["起点"]
+  subgraph G1["网关服务"]
+    A["入口"] --> B{"入口"}
+    B -->|是| C["通知"]
+    B -->|否| D["落库"]
+  end
+  subgraph G2["网关服务"]
+    E["OK"] --> F["Worker"]
+    E --> G["校验"]
+    F --> H["重试"]
+    G --> H
+  end
+  subgraph G3["风控核心层"]
+    I["OK"] --> J["支付"]
+  end
+  S0 --> G1
+  G1 -->|主路| G2
+  G1 -->|旁路| G3
+  G2 --> G3
+  C --> E
+  H --> S0`;
+  assert.deepEqual(inspectDiagram(s2s, { width: 640, lang: 'zh' }), { diagnostics: [], geometry: [] });
 });
 
 // Exercise repair independently of the initial port selection. Rotate and mirror the

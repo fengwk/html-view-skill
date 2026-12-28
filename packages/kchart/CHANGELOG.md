@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.2
+
+### Fixed
+
+- **Large non-projected graphs & collinear repair**: Fixed `repairRoutes` skipping collinear separation when `nodes.size > 30` and forward projection is disabled (large `stateDiagram-v2`, `agentflow`, `usecase-beta`, subgraphs with frame edges, and short-stub back-edges), kept `strictClear` ahead of relaxed capped detours, and added crossing penalties for repaired back-edges.
+- **Symmetric diamond/choice flank collinearity**: Staggered same-heading non-flow side stubs at the end of `assignLanes` after stub extensions settle, eliminating symmetric `±dy` diamond/choice collinear runs across flowcharts and `stateDiagram-v2` without interfering with already-extended sibling lanes.
+- **Diamond port bounds & bidirectional clearance**: Fixed `placeSide` `crowded` and `clashes` packing on asymmetric narrowed diamond flank windows (`[-0.2h, +0.2h]`), and extended `portGuard` to guard `fromPort` against incoming arrowheads and `startArrow` markers.
+- **Subgraph, self-loop & fixed-glyph guards**: Fixed `outerClear` to read `frameRankRanges` (avoiding sibling subgraph frames) and skip fixed-glyph shapes (`fork`, `cross-circ`, `sm-circ`) with external labels; guarded side-stub extension against `LR`/`RL` right-flank self-loops; fixed `spansRealRank` when foreign subgraphs span intermediate ranks; enabled cross-cluster adjacent single-port centering; and prevented `lowerGapTargets` fan-in grouping from splitting same-source siblings into self-crossings.
+- **Label placement on rounded corners**: Restricted `placeGraphLabels` candidate placement to axis-aligned straight runs whenever present so labels never snap onto 90° corner or jump arc chords while still checking full curve collisions.
+
 ## 0.5.1
 
 ### Fixed
