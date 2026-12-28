@@ -47,6 +47,21 @@ for (const direction of ['TB', 'BT']) test(`${direction}: adjacent decisions avo
   }
 });
 
+// The short jog on the wide decision can still be straightened in repair.
+// With a narrower decision it must turn, but has room for a centred arrow.
+for (const dir of ['TB', 'BT']) test(`${dir}: prefer straight arrivals over centring a bent branch`, () => {
+  for (const size of [7, 13]) {
+    const g = decisions(size, dir);
+    const edge = g.edges.find(e => e.to === 'H');
+    const node = g.nodes.find(n => n.id === 'H');
+    if (size === 13) assert.equal(axes(edge), 'y');
+    else {
+      assert.equal(axes(edge), 'yxy');
+      assert.ok(Math.abs(edge.end.x - node.x - node.w / 2) < .01);
+    }
+  }
+});
+
 // Exercise repair independently of the initial port selection. Rotate and mirror the
 // same legal but wasteful route, both with square and rounded corners.
 function fixture(direction, sign, offset, radius, labelled) {

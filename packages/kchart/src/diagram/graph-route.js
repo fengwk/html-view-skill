@@ -2,6 +2,7 @@ import { flowOutlineName, shapeOutline, shapeGlyphBox, outlinePort } from './sha
 
 export const TRACK_GAP = 12;
 export const TRACK_CLEAR = 8;
+export const STRAIGHTEN_GAP = 24;
 // Two parallel runs closer than this read as one line (the scene geometry check uses the same 4px).
 const EDGE_CLEAR = 4;
 const sides = ['top', 'right', 'bottom', 'left'];
@@ -437,7 +438,7 @@ export function repairRoutes(geometry, redirects = new Map(), { board = false } 
       collision = edge.segments.some(seg => avoid.some(other => sharesRun(seg.p0, seg.p1, other.p0, other.p1)));
     }
     const jog = straighten && !redirect && !isBack && lateral && edge.segments.length > 2 &&
-      Math.abs(edge.start[lateral] - edge.end[lateral]) < 24 &&
+      Math.abs(edge.start[lateral] - edge.end[lateral]) < STRAIGHTEN_GAP &&
       edge.segments.every(seg => coordinate(seg.p0) <= coordinate(seg.p1) + .001);
     // Try simple alternatives for lateral reversals even on long routes. Never
     // use the expensive detour search just to improve an already valid edge.

@@ -37,6 +37,31 @@ test('hubs sit centred between their fan-out or fan-in ends and their edges neve
   }
 });
 
+// Mirror the outer branches at their free ends; keep the middle route straight.
+test('balanced forks and joins have centred outer arrows in either orientation', () => {
+  for (const dir of ['TB', 'BT', 'LR', 'RL']) for (const fork of [false, true]) {
+    const k = ['TB', 'BT'].includes(dir) ? 'x' : 'y';
+    const center = n => n[k] + (k === 'x' ? n.w : n.h) / 2;
+    for (const count of [3, 5, 7]) {
+      const body = ids(count).map(id => fork ? `H --> ${id}` : `${id} --> H`).join('\n');
+      const g = layout(body, `flowchart ${dir}`);
+      const mid = center(box(g, 'H'));
+      const offsets = g.edges.map(e => {
+        const port = fork ? e.end : e.start;
+        const leaf = box(g, fork ? e.to : e.from);
+        // A crowded join can shift its straight middle edge to keep arrowheads apart.
+        if (Math.abs(center(leaf) - mid) < .01) assert.equal(e.segments.length, 1);
+        else assert.ok(Math.abs(port[k] - center(leaf)) < .01, `${dir}/${fork}/${count}: ${leaf.id}`);
+        return port[k] - mid;
+      }).sort((a, b) => a - b);
+      // Equal fan-out leaves are placed symmetrically. Fan-in ranks can have unequal gaps.
+      if (fork) offsets.forEach((x, i) => assert.ok(Math.abs(x + offsets[count - i - 1]) < .01));
+      assert.equal(crossings(g), 0);
+      assert.equal(g.edges.filter(e => e.segments.length === 1).length, 1);
+    }
+  }
+});
+
 // 意图：三层三叉树与基类多子类都不交叉：父节点对齐中间的子节点，其余连线在两侧嵌套。
 test('balanced trees route without crossings', () => {
   const tree = ['A', 'B', 'C'].flatMap(p => [`R --> ${p}`, ...[0, 1, 2].map(i => `${p} --> ${p}${i}`)]).join('\n');

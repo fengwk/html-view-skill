@@ -1,5 +1,5 @@
 import { DIRECTIONS, FONT as BASE_FONT, fallbackMeasure, maxWidthOf, wrapText, warning } from './support.js';
-import { repairRoutes, placeGraphLabels, TRACK_GAP, TRACK_CLEAR } from './graph-route.js';
+import { repairRoutes, placeGraphLabels, STRAIGHTEN_GAP, TRACK_GAP, TRACK_CLEAR } from './graph-route.js';
 import { flowOutlineName, shapeSize, shapeOutline, shapeGlyphBox, outlinePort } from './shapes.js';
 
 const FONT = { ...BASE_FONT, frame: { size: 13, weight: 600 }, erHead: { size: 14, weight: 600 }, erAttr: { size: 13, weight: 400 }, erKey: { size: 12, weight: 400 } };
@@ -2567,6 +2567,27 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
       for (const route of routes) if (straighten(route)) moved = true;
       if (!moved) break;
       assignLanes();
+    }
+
+    // 保留直线和后续可拉直的短折。分支各自落到单端口中点，不改变共享端的排序和间距。
+    // 只处理相邻节点，不挪动跨层、侧顶点和框的车道。
+    if (model.type === 'flowchart' && model.variant !== 'agentflow') {
+      for (const route of routes) {
+        const { srcEnd, tgtEnd, lanes } = route;
+        if (route.kind !== 'forward' || lanes.length !== 2 || srcEnd.isFrame || tgtEnd.isFrame
+          || srcEnd.side !== 'bottom' || tgtEnd.side !== 'top' || plainMids(route).length
+          || srcEnd.item.cluster !== tgtEnd.item.cluster || Math.abs(lanes[0] - lanes[1]) < STRAIGHTEN_GAP) continue;
+        for (const [i, end] of [srcEnd, tgtEnd].entries()) {
+          if (end.hardCross != null || end.item.node.block || end.outward) continue;
+          if (endSlots.get(end).items.length !== 1) continue;
+          const target = endCenterX(end);
+          // 不为居中引入微折、反向横移或超过两个端口间距的额外横线。
+          const delta = lanes[1 - i] - target;
+          if (Math.abs(delta) < JOG_MIN || delta * (lanes[1 - i] - end.pos) <= 0
+            || Math.abs(target - end.pos) > 2 * PORT_GAP) continue;
+          if (relocate(end, target)) lanes[i] = target;
+        }
+      }
     }
 
     /* 轨道：每条需要横移的连线在每个层间区间占一条独立横线（R6） */

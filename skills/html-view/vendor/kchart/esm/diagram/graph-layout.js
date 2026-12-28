@@ -2430,6 +2430,18 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 			if (!moved) break;
 			assignLanes();
 		}
+		if (model.type === "flowchart" && model.variant !== "agentflow") for (const route of routes) {
+			const { srcEnd, tgtEnd, lanes } = route;
+			if (route.kind !== "forward" || lanes.length !== 2 || srcEnd.isFrame || tgtEnd.isFrame || srcEnd.side !== "bottom" || tgtEnd.side !== "top" || plainMids(route).length || srcEnd.item.cluster !== tgtEnd.item.cluster || Math.abs(lanes[0] - lanes[1]) < 24) continue;
+			for (const [i, end] of [srcEnd, tgtEnd].entries()) {
+				if (end.hardCross != null || end.item.node.block || end.outward) continue;
+				if (endSlots.get(end).items.length !== 1) continue;
+				const target = endCenterX(end);
+				const delta = lanes[1 - i] - target;
+				if (Math.abs(delta) < JOG_MIN || delta * (lanes[1 - i] - end.pos) <= 0 || Math.abs(target - end.pos) > 32) continue;
+				if (relocate(end, target)) lanes[i] = target;
+			}
+		}
 		const gapTracks = /* @__PURE__ */ new Map();
 		const trackAt = (gap, route, index) => {
 			if (!Number.isFinite(gap) || gap < 0 || gap > maxRank - 1) return null;

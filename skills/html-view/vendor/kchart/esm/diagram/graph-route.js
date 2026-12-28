@@ -2,6 +2,7 @@ import { __exportAll } from "../_virtual/_rolldown/runtime.js";
 import { flowOutlineName, outlinePort, shapeGlyphBox, shapeOutline } from "./shapes.js";
 // src/diagram/graph-route.js
 var graph_route_exports = /* @__PURE__ */ __exportAll({
+	STRAIGHTEN_GAP: () => 24,
 	TRACK_CLEAR: () => 8,
 	TRACK_GAP: () => 12,
 	placeGraphLabels: () => placeGraphLabels,
@@ -9,6 +10,7 @@ var graph_route_exports = /* @__PURE__ */ __exportAll({
 });
 var TRACK_GAP = 12;
 var TRACK_CLEAR = 8;
+var STRAIGHTEN_GAP = 24;
 var EDGE_CLEAR = 4;
 var sides = [
 	"top",
@@ -766,4 +768,4 @@ function placeGraphLabels(geometry, measure) {
 		n.glyphLabelLeft = blocked(rect(n.x + glyph.x + glyph.w + 8)) && !blocked(rect(n.x + glyph.x - 8 - w));
 	}
 }
-export { TRACK_CLEAR, TRACK_GAP, graph_route_exports, placeGraphLabels, repairRoutes };
+export { STRAIGHTEN_GAP, TRACK_CLEAR, TRACK_GAP, graph_route_exports, placeGraphLabels, repairRoutes };
