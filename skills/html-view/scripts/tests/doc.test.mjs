@@ -4,7 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { audit, buildDoc, commands, newDoc, parts, style } from '../src/artifacts/doc/index.mjs';
-import { renderShell } from '../src/shared/shell.mjs';
+import { parseShell, renderShell } from '../src/shared/shell.mjs';
+import { findContentElement, loadDocument, renderMarkdown } from '../src/tools/html-to-markdown.mjs';
+import { markdownToContent } from '../src/shared/markdown.mjs';
+import { style as styleFile } from '../src/commands/maintenance.mjs';
 import { readAsset } from '../src/shared/assets.mjs';
 
 const fixture = (name) => new URL(`./fixtures/doc/${name}`, import.meta.url);
@@ -25,6 +28,7 @@ test('doc commands expose only new/build and reject an unknown kind', async () =
     await writeFile(wrongKind, data);
     await writeFile(source, '# 虚构文档\n');
     await assert.rejects(buildDoc([source, '--out', wrongKind]), { code: 'KIND_MISMATCH' });
+    await assert.rejects(styleFile([wrongKind, '--width', '100%']), { code: 'USAGE' });
     assert.equal(await readFile(wrongKind, 'utf8'), data);
     const malformed = join(dir, 'malformed.html');
     await writeFile(malformed, '<html><body>unrelated draft</body></html>');
@@ -59,6 +63,120 @@ test('build records its Markdown source and refuses a different source without c
     assert.match(updated, /新增章节/);
     assert.doesNotMatch(updated, /独立内容/);
   });
+});
+
+test('width persists across rebuild and style independently of navigation and source identity', async () => {
+  await withTemp(async (dir) => {
+    const source = join(dir, 'source.md');
+    const file = join(dir, 'doc.html');
+    const model = async () => parseShell(await readFile(file, 'utf8'));
+    await newDoc([file, '--type', 'explainer', '--title', '图解']);
+    assert.equal((await model()).attrs['data-doc-width'], '800px');
+    await styleFile([file, '--width', '100%']);
+    const single = await model();
+    assert.equal(single.attrs['data-layout'], 'single');
+    assert.equal(single.attrs['data-doc-width'], '100%');
+    await writeFile(source, '# 说明\n\n## 分析\n\n示例。\n');
+    await buildDoc([source, '--out', file, '--force']);
+    const fresh = await model();
+    assert.equal(fresh.attrs['data-layout'], 'article');
+    assert.equal(fresh.attrs['data-doc-width'], '800px');
+    await buildDoc([source, '--out', file, '--width', '90%']);
+    await styleFile([file, '--theme', 'paper']);
+    await buildDoc([source, '--out', file]);
+    const rebuilt = await model();
+    assert.equal(rebuilt.attrs['data-doc-width'], '90%');
+    assert.equal(rebuilt.theme, 'paper');
+    assert.equal(rebuilt.meta['doc:id'], fresh.meta['doc:id']);
+    assert.equal(rebuilt.content, fresh.content);
+    const original = await readFile(file, 'utf8');
+    for (const width of ['0%', '101%', '-80%', '800', '319px', '100%); color:red', '1.5px', 'auto']) {
+      await assert.rejects(styleFile([file, '--width', width]), { code: 'USAGE' });
+      await assert.rejects(buildDoc([source, '--out', file, '--width', width]), { code: 'USAGE' });
+      assert.equal(await readFile(file, 'utf8'), original);
+    }
+    const invalid = original.replace('data-doc-width="90%"', 'data-doc-width="full"');
+    assert.ok((await audit(invalid)).failures.some(f => f.code === 'DOC_LAYOUT'));
+  });
+});
+
+test('explicit grids survive build, style and section read without altering sources', async () => {
+  await withTemp(async (dir) => {
+    const source = join(dir, 'figures.md');
+    const file = join(dir, 'figures.html');
+    const chart = JSON.stringify({ chart: 'bar', title: '订单 A & B', data: [{ k: '甲', v: 2 }], encode: { category: 'k', value: 'v' } });
+    const blocks = [':::grid 2', '```mermaid\n---\ntitle: 原流程\n---\nflowchart LR\nA --> B\n```',
+      '```kchart\n' + chart + '\n```', ':::', '```kchart\n' + chart + '\n```'].join('\n\n');
+    await writeFile(source, '# 图组\n\n## 对照 {#compare}\n\n' + blocks + '\n\n## 总结\n\n结论。');
+    await buildDoc([source, '--out', file]);
+    const content = parseShell(await readFile(file, 'utf8')).content;
+    assert.match(content, /<div class="grid" data-cols="2">\n<pre data-viz="mermaid" id="fig-viz-1">/);
+    assert.match(content, /<\/div>\n<pre data-viz="kchart" id="fig-viz-3">/);
+    assert.doesNotMatch(content, /<svg/);
+    await styleFile([file, '--width', '100%', '--theme', 'paper']);
+    const html = await readFile(file, 'utf8');
+    assert.equal(parseShell(html).content, content);
+    assert.deepEqual((await audit(html)).failures, []);
+    const doc = loadDocument(html);
+    assert.ok(renderMarkdown(doc).includes(blocks));
+    const section = renderMarkdown(doc, { selection: findContentElement(doc, 'compare') });
+    assert.ok(section.includes(blocks) && !section.includes('总结'));
+    const invalid = html.replace('<div class="grid" data-cols="2">', '<div class="grid" data-cols="bad">');
+    assert.ok((await audit(invalid)).failures.some(f => f.code === 'DOC_LAYOUT' && f.detail.includes('bad')));
+    const incomplete = html.replace('<div class="grid" data-cols="2">', '<div class="grid" data-cols="3">');
+    assert.ok((await audit(incomplete)).failures.some(f => f.code === 'DOC_LAYOUT' && f.detail.includes('3 格')));
+    for (const wrong of [':::grid 4\na\n\nb\n:::', ':::grid 2\na\n:::', ':::grid 2\na\n\nb',
+      ':::grid 2\n<p>甲</p><p>乙</p>\n\n丙\n:::', ':::grid 2\n> :::grid 2\n> 甲\n>\n> 乙\n> :::\n\n丙\n:::',
+      ':::grid 1:2\na\n\nb\n\nc\n:::', ':::grid 2\n:::grid 3\n:::\n:::', ':::grid 3\n## 标题\n:::']) {
+      await writeFile(source, '# 无效布局\n\n' + wrong);
+      await assert.rejects(buildDoc([source, '--out', file]), { code: 'BAD_VALUE' });
+      assert.equal(await readFile(file, 'utf8'), html);
+    }
+  });
+});
+
+test('grids support mixed blocks, keep code literal and do not collect adjacent blocks', () => {
+  const source = ['# 网格', '开头\n:::grid 1:2\n说明', '```text\n:::\n:::grid 3\n```\n:::',
+    ':::grid 2:1', '| A | B |\n| --- | --- |\n| 1 | 2 |', '注释\n:::',
+    ':::grid 3', '甲', '乙', '丙', ':::', '末尾'].join('\n\n');
+  const { content } = markdownToContent(source);
+  assert.match(content, /<p>开头<\/p>\n<div class="grid" data-cols="1:2">\n<p>说明<\/p>\n<pre data-lang="text"><code>:::\n:::grid 3<\/code>/);
+  assert.match(content, /data-cols="2:1">\n<table>[\s\S]*<\/table>\n<p>注释<\/p>\n<\/div>/);
+  assert.match(content, /data-cols="3">\n<p>甲<\/p>\n<p>乙<\/p>\n<p>丙<\/p>\n<\/div>\n<p>末尾/);
+  assert.equal(markdownToContent(renderMarkdown(loadDocument(content))).content, content);
+});
+
+test('one-pager skeletons and existing multi-row card decks do not produce spurious grid errors', async () => {
+  await withTemp(async (dir) => {
+    for (const lang of ['zh-CN', 'en']) {
+      const file = join(dir, `${lang}.html`);
+      await newDoc([file, '--type', 'one-pager', '--title', 'Example', '--lang', lang, '--width', '100%']);
+      const html = await readFile(file, 'utf8');
+      assert.ok(!(await audit(html)).failures.some(f => f.code === 'DOC_LAYOUT'));
+    }
+    const html = renderShell({ kind: 'doc', title: '示例', attrs: { 'data-layout': 'single' }, meta: { 'doc:type': 'one-pager' },
+      content: `<div class="grid" data-cols="2">${'<div class="card">示例</div>'.repeat(3)}</div>` });
+    assert.deepEqual((await audit(html)).failures, []);
+  });
+});
+
+test('grid cells survive adjacent lists, notes, and literal delimiters on read and rebuild', () => {
+  for (const cells of [
+    '- 甲\n- 乙\n\n- 丙\n- 丁',
+    '1. 先做\n2. 再做\n\n1. 核对\n2. 归档',
+    '> [!NOTE]\n> 说明内容。\n\n| 值 |\n| --- |\n| 12 |',
+    '> [!WARNING]\n> 注意。\n\n> [!CAUTION]\n> 风险。',
+    '```text\n:::grid 3\n:::\n```\n\n结论。',
+  ]) {
+    const { content } = markdownToContent(`# 示意\n\n:::grid 1:2\n\n${cells}\n\n:::`);
+    const read = renderMarkdown(loadDocument(content));
+    assert.equal(markdownToContent(read).content, content, read);
+  }
+  assert.equal(markdownToContent('- 甲\n\n- 乙').content.match(/<ul>/g).length, 1);
+  assert.match(markdownToContent(':::grid 5', { grids: false }).content, /<p>:::grid 5<\/p>/);
+  const compound = '<div class="grid" data-cols="2"><aside><p>甲</p><p>乙</p></aside><p>丙</p></div>';
+  const rebuilt = markdownToContent(renderMarkdown(loadDocument(compound))).content;
+  assert.match(rebuilt, /<blockquote>\n<p>甲<\/p>\n<p>乙<\/p>\n<\/blockquote>\n<p>丙<\/p>/);
 });
 
 // 英文手稿不写 --lang 时，图号、目录和页码不能变成中文；中文手稿里的英文代码不改变判断；显式 --lang 优先。
@@ -142,6 +260,7 @@ test('doc style is idempotent after the first shell rebuild', async () => {
     await writeFile(file, renderShell({ kind: 'doc', title: '虚构标题', theme: 'claude', attrs: { 'data-layout': 'article' }, meta: { 'doc:type': 'doc', 'doc:id': 'fixture' }, content }));
     await style([file, '--theme', 'paper']);
     const first = await readFile(file, 'utf8');
+    assert.equal(parseShell(first).attrs['data-doc-width'], '800px', '历史外壳换主题不改变阅读宽度');
     await style([file, '--theme', 'paper']);
     assert.equal(await readFile(file, 'utf8'), first);
   });

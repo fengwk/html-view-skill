@@ -4,7 +4,7 @@
 
 ## flowchart
 
-`graph` 和 `flowchart-elk` 都是 `flowchart` 的别名；后者仍用 KChart 布局并告警。方向用 `TB` / `TD` / `BT` / `LR` / `RL`。支持嵌套 `subgraph … end`、`A -->|通过| B`、常用括号形状及 `A@{ shape: …, label: …, icon: … }`。未知形状、未闭合子图等结构问题报错。支持[通用样式、链接和图标](mermaid.md)，`flowchart.inheritDir` 控制子图是否继承方向；曲线及边动画不采用，并给出警告。
+`graph` 和 `flowchart-elk` 都是 `flowchart` 的别名；后者仍用 KChart 布局并告警。方向用 `TB` / `TD` / `BT` / `LR` / `RL`。支持嵌套 `subgraph … end`、`A -->|通过| B`、常用括号形状及 `A@{ shape: …, label: …, icon: … }`。未知形状、未闭合子图等结构问题报错。支持通用样式、链接和图标，`flowchart.inheritDir` 控制子图是否继承方向；曲线及边动画不采用，并给出警告。
 
 ```mermaid
 ---

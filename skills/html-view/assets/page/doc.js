@@ -16,6 +16,7 @@
     copy: '复制代码',
     copied: '已复制',
     copyFailed: '复制失败',
+    expand: '放大查看', close: '关闭', zoomIn: '放大', zoomOut: '缩小', resetZoom: '还原大小',
     scrollHint: '可横向滚动 →',
     tableHint: '横向滚动查看完整表格 →',
     figureNum: '图',
@@ -43,6 +44,7 @@
     copy: 'Copy code',
     copied: 'Copied',
     copyFailed: 'Copy failed',
+    expand: 'Expand figure', close: 'Close', zoomIn: 'Zoom in', zoomOut: 'Zoom out', resetZoom: 'Reset zoom',
     scrollHint: 'Scroll horizontally →',
     tableHint: 'Scroll to see the full table →',
     figureNum: 'Figure',
@@ -90,12 +92,57 @@
   const fmt2 = (n) => (numStyle() === 'decimal-leading-zero' && n < 10 ? '0' + n : String(n));
   const label = (e) => (e.level === 1 ? fmt2(e.n2) : fmt2(e.n2) + '.' + e.n3);
 
+  /* 用源码在弹窗宽度重新排图，保留原图、编号和批注位置；宿主为新 SVG 分配独立的标记 ID。 */
+  const expandFigure = (source, title) => {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'viz-viewer';
+    dialog.setAttribute('aria-label', title || T.expand);
+    const toolbar = document.createElement('div');
+    toolbar.className = 'viewer-tools';
+    const button = (label, text, action) => {
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.title = label;
+      el.setAttribute('aria-label', label);
+      el.textContent = text;
+      el.addEventListener('click', action);
+      toolbar.append(el);
+      return el;
+    };
+    let scale = 100;
+    const zoom = (value) => {
+      const scroller = $('.viz-body', dialog);
+      const ratio = value / scale;
+      const x = (scroller.scrollLeft + scroller.clientWidth / 2) * ratio;
+      const y = (scroller.scrollTop + scroller.clientHeight / 2) * ratio;
+      scale = value;
+      dialog.style.setProperty('--figure-zoom', `${scale}%`);
+      scroller.scrollLeft = x - scroller.clientWidth / 2;
+      scroller.scrollTop = y - scroller.clientHeight / 2;
+      reset.textContent = `${scale}%`;
+      minus.disabled = scale <= 50;
+      plus.disabled = scale >= 300;
+    };
+    const minus = button(T.zoomOut, '−', () => zoom(scale - 25));
+    const reset = button(T.resetZoom, '100%', () => zoom(100));
+    const plus = button(T.zoomIn, '+', () => zoom(scale + 25));
+    button(T.close, '×', () => dialog.close()).autofocus = true;
+    const pre = source.cloneNode(true);
+    pre.hidden = false;
+    dialog.append(toolbar, pre);
+    document.body.append(dialog);
+    dialog.showModal();
+    const dispose = window.HtmlViewViz.mountClones(dialog);
+    dialog.addEventListener('click', (ev) => { if (ev.target === dialog) dialog.close(); });
+    dialog.addEventListener('close', () => { dispose?.(); dialog.remove(); }, { once: true });
+  };
+
   /* 图、表编号与交叉引用目标：编号按内容区文档顺序生成，作者不手写「图 N」 */
   const targetLabels = new Map();
   const cleanText = (el) => {
     if (!el) return '';
     const clone = el.cloneNode(true);
-    $$('.fig-num, .tbl-num, .scroll-hint, .viz-copy', clone).forEach((x) => x.remove());
+    $$('.fig-num, .tbl-num, .scroll-hint, .viz-copy, .viz-expand', clone).forEach((x) => x.remove());
     return clone.textContent.trim().replace(/\s+/g, ' ');
   };
   const addNum = (el, className, text) => {
@@ -116,6 +163,18 @@
       const title = cleanText(titleEl);
       addNum($('.fig-heading', titleEl) || titleEl, 'fig-num', T.figureNum + ' ' + figs);
       if (fig.id) targetLabels.set(fig.id, T.figureLabel(figs, title));
+      const source = $(':scope > pre[data-viz][hidden]', fig);
+      if (source && window.HtmlViewViz?.mountClones && window.HTMLDialogElement && !$('.viz-expand', titleEl)) {
+        const expand = document.createElement('button');
+        expand.type = 'button';
+        expand.className = 'viz-expand';
+        expand.title = T.expand;
+        expand.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6"/></svg>';
+        expand.setAttribute('aria-label', `${T.expand} ${T.figureNum} ${figs}`);
+        expand.setAttribute('aria-haspopup', 'dialog');
+        expand.addEventListener('click', () => expandFigure(source, cleanText(titleEl)));
+        titleEl.append(expand);
+      }
     });
     let tables = 0;
     $$('table', scope).forEach((table) => {
@@ -237,7 +296,7 @@
   }
 
   /* 没有被 .table-wrap 包住的 table 自动包一层，才有横向滚动与提示 */
-  $$('.doc-body table').forEach((table) => {
+  $$('.main table').forEach((table) => {
     if (table.closest('.table-wrap')) return;
     const wrap = document.createElement('div');
     wrap.className = 'table-wrap';
@@ -811,7 +870,7 @@
 
   /* 图内放不下时提示可横向滚动 */
   const markOverflow = () => {
-    $$('.viz-figure').forEach((fig) => {
+    $$('.viz-figure', content || document).forEach((fig) => {
       const scroller = $('.viz-body', fig);
       const cap = $('.fig-heading', fig) || $('.fig-title', fig);
       if (!scroller || !cap) return;
@@ -847,6 +906,7 @@
 
   /* 打印时展开折叠内容，打印后还原 */
   const folds = $$('details.fold');
+  window.addEventListener('beforeprint', () => $('dialog.viz-viewer[open]')?.close());
   window.addEventListener('beforeprint', () => folds.forEach((d) => {
     if (!d.open) { d.dataset.printOpened = '1'; d.open = true; }
   }));

@@ -52,7 +52,15 @@ test('技能文档相对链接可达，入口和正文不引用其他技能', ()
   const parent = resolve(root, '..');
   const siblings = readdirSync(parent).filter(name => name !== 'html-view' && existsSync(join(parent, name, 'SKILL.md')));
   for (const [path, text] of docs) {
-    for (const [, target] of text.matchAll(/\]\(([^)]+\.md)(?:#[^)]+)?\)/g)) assert.ok(existsSync(resolve(root, dirname(path), target)), `${path}: ${target}`);
+    for (const [, target] of text.matchAll(/\]\(([^)]+\.md)(?:#[^)]+)?\)/g)) {
+      const file = resolve(root, dirname(path), target);
+      assert.ok(existsSync(file), `${path}: ${target}`);
+      // 除入口外，仅产物流程可以继续指向专项参考，叶文档不回链流程或同级规范。
+      if (path === 'SKILL.md' || file.startsWith(join(root, 'vendor') + sep)) continue;
+      const flow = /^references\/artifacts\/(doc|data|ui)\.md$/;
+      const linked = file.slice(root.length).split(sep).join('/');
+      assert.ok(flow.test(path) && linked.startsWith('references/') && !flow.test(linked), `${path} → ${target}`);
+    }
     for (const name of siblings) {
       const namePattern = new RegExp('(?<![\\w-])' + escape(name) + '(?![\\w-])');
       // report/doc/ui 和 chart 角色等英文通用词不是技能引用；名称只有精确命中才检查。

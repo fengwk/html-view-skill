@@ -42,10 +42,10 @@
 | `kind` | 必填：`sum`、`distinct`、`snapshot`、`ratio`、`mean`，见下文 |
 | `numerator`、`denominator` | `ratio`/`mean` 必填，各指向同数据集的一个 `sum` 指标 |
 | `format` | `percent` 把 0..1 的比例显示成百分数；`number`（默认）和 `currency` 显示数值加 `unit` |
-| `decimals` | 0–6 的整数，固定小数位；省略时表格和叙述里整数不带小数，其余保留两位 |
+| `decimals` | 0–6 的整数，固定小数位；省略时百分比保留一位；表格和叙述中的其他数值，整数不带小数、非整数保留两位 |
 | `additive` | 只用于 `snapshot`，见下文 |
-| `sample` | 只用于百分比 `ratio`：声明它来自样本后，分母小于 30 时 validate 给 `SMALL_BASE` 提示 |
-| `partOfWhole` | 只用于百分比 `ratio`：声明各分项合起来是整体后，四舍五入的分项合计不是 100% 时给 `SHARE_SUM` 提示 |
+| `sample` | 只对百分比 `ratio` 生效：声明它来自样本后，分母小于 30 时 validate 给 `SMALL_BASE` 提示 |
+| `partOfWhole` | 只对百分比 `ratio` 生效：声明各分项合起来是整体后，四舍五入的分项合计不是 100% 时给 `SHARE_SUM` 提示 |
 
 `periodField` 指向月份维度，省略时为 `month`。上游文件本身是整段期间的汇总、没有月份列时（如「上半年分类合计」），写 `"periodField": null`：KPI、表格和占位符使用全部记录，不生成环比、同比。覆盖的期间写进数据集 `label` 和指标 `definition`，读者才知道它不是当月数。不要给这类文件编一个月份列。
 
@@ -94,4 +94,4 @@ CSV 首行是唯一且非空字段名；支持双引号、引号转义、逗号�
 
 生成 HTML 的内容区包含表格、叙述和 KChart 源码并整体计算 SHA-256。静态 `audit` 比较该内容区；发现任何更改都拒绝通过。`style` 先执行同样门禁再改主题。修复方式是修改原数据包并重新 build，而不是编辑生成的数字或重写完整性标记。
 
-路径、JSON/CSV 解析、契约、指标和图表失败均应保留原文件路径或数据包字段路径，并给出可执行修法。常见业务诊断包括 `BAD_PATH`、`NOT_FOUND`、`JSON_PARSE`、`CSV_PARSE`、`BAD_SCHEMA`、`BAD_PERIOD`、`BAD_VALUE`、`DUPLICATE_KEY`、`BAD_KIND`、`INCOMPLETE_TOTAL`、`TOTAL_MISMATCH`、`PARTIAL_PERIOD`、`BAD_KCHART`、`DATA_INTEGRITY`。
+路径、JSON/CSV 解析、契约、指标和图表失败均应保留原文件路径或数据包字段路径，并给出可执行修法。`pass:false` 时看 `failures`；`ok:false` 时看 `error.code` 和 `error.next`。多个业务诊断可能共用一个错误码，具体原因见 `error.details.dataCode`（如 `FILE_NOT_FOUND` 对应 `NOT_FOUND`）。

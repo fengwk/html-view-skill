@@ -65,13 +65,13 @@ col
 落地验证 ~> last: 下周回填
 ```
 
-超出上限或一张图讲不清时，先拆成总图和分图；确实需要内置图族表达不了的机制示意时，按[手写 SVG](../guides/custom-svg.md) 绘制。
+超出上限或一张图讲不清时，先拆成总图和分图；确实需要内置图族表达不了的机制示意时，用手写 SVG 绘制。
 
 ## C4Context
 
 用 `Person`、`Person_Ext`、`System`、`System_Ext` 表达人员与系统，用 `Enterprise_Boundary` 等边界宏分组。
 
-五种 C4 图共用 `Rel`、`BiRel`、`Rel_Back`、`RelIndex` 及方向关系宏（如 `Rel_L` / `Rel_Left`）。支持[通用样式、链接和标签图标](mermaid.md)；宏自带的 `sprite`、`tags`、`link` 等外观属性不应用并告警。`c4.c4ShapeInRow` / `c4.c4BoundaryInRow` 调整每行元素或边界数。未知语句、未声明的端点或未闭合的边界报错。
+五种 C4 图共用 `Rel`、`BiRel`、`Rel_Back`、`RelIndex` 及方向关系宏（如 `Rel_L` / `Rel_Left`）。支持通用样式、链接和标签图标；宏自带的 `sprite`、`tags`、`link` 等外观属性不应用并告警。`c4.c4ShapeInRow` / `c4.c4BoundaryInRow` 调整每行元素或边界数。未知语句、未声明的端点或未闭合的边界报错。
 
 ## C4Container
 

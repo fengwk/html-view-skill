@@ -255,7 +255,7 @@ Windows 上用 `cmd /c rmdir "<路径>"` 删除目录联接，不带 `/s` 时只
 - **下载中断不会装一半。** 脚本下载完整后才开始执行；网络在中途断开时什么都不改。
 - **也可以手动克隆。** 克隆到上面的位置后运行脚本，它会补齐链接。
 - **原生 Windows** 用目录联接（junction）代替符号链接，各 Agent 能否识别联接还没有在原生 Windows 上实测。WSL 使用其 Linux 环境中的 `$HOME`。
-- **PowerShell 拦截脚本时：** 如果 `RemoteSigned` 只因文件来自互联网而拦截，核对内容后运行 `Unblock-File -LiteralPath '.\install-html-view.ps1'` 再执行，不必修改系统策略。
+- **PowerShell 拦截脚本时：** 如果 `RemoteSigned` 只因文件来自互联网而拦截，核对内容后运行 `Unblock-File -LiteralPath '.\scripts\install.ps1'` 再执行，不必修改系统策略。
 
 <a id="cli"></a>
 
@@ -264,11 +264,13 @@ Windows 上用 `cmd /c rmdir "<路径>"` 删除目录联接，不带 `/s` 时只
 在项目根目录，从示例源构建一份文档并检查：
 
 ```sh
-node skills/html-view/scripts/htmlview doc build docs/showcase/examples/zh-CN/k8s-control-plane.md --type tech-spec --out k8s-control-plane.html
+node skills/html-view/scripts/htmlview doc build docs/showcase/examples/zh-CN/k8s-control-plane.md --type tech-spec --width 100% --out k8s-control-plane.html
 node skills/html-view/scripts/htmlview audit k8s-control-plane.html
 node skills/html-view/scripts/htmlview check k8s-control-plane.html --paper a3-portrait
 node skills/html-view/scripts/htmlview export k8s-control-plane.html --format pdf --paper a3-portrait --out k8s-control-plane.pdf
 ```
+
+图表为主的文档可用 `--width 100%`，长文默认 `800px`。需要对照时在源文件中显式写[文档网格](skills/html-view/references/artifacts/doc.md#文档宽度与网格)，相邻图表不会自动并排。用 `htmlview style <file> --width 90%` 可单独改宽度。
 
 `check` 用真实浏览器检查窄屏、图内溢出和打印版心；PDF 遇到裁切会停止，不会缩小图或字号。宽图可试 A4 横向，高图可试 A3 纵向；仍放不下就重排，或附上完整 SVG。分享 HTML 前请检查源码中的元数据：文档可能含 Markdown 源路径，报表内嵌了来源和计算证据。
 

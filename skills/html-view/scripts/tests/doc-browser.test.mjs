@@ -36,7 +36,7 @@ test('doc runtime renders a KChart figure and supports numbered xrefs and export
   const content = `\n<header class="doc-head"><h1>虚构服务说明</h1></header>\n<div class="doc-body"><section><h2 id="sec-overview">服务概览</h2><p id="review-quote">${selected}。这句话用于检查选区恢复。</p><p>比较结果见 <a class="xref" href="#fig-traffic"></a>。</p><pre data-viz="kchart" id="fig-traffic">${source}</pre></section></div>\n`;
   const html = renderShell({
     kind: 'doc', lang: 'zh-CN', title: '虚构服务说明', theme: 'claude',
-    attrs: { 'data-layout': 'article' }, meta: { 'doc:type': 'doc', 'doc:id': 'browser-fixture' },
+    attrs: { 'data-layout': 'article', 'data-doc-width': '100%' }, meta: { 'doc:type': 'doc', 'doc:id': 'browser-fixture' },
     before: '<a class="skip" href="#main">跳到正文</a><div class="page"><aside class="side"><div class="side-title">目录</div><nav class="toc" id="toc"></nav></aside><main class="main" id="main"><details class="toc-mobile" id="toc-mobile"><summary>目录</summary></details>',
     after: '</main></div>', content,
     styles: [readAsset('page/doc.css')],
@@ -88,6 +88,8 @@ test('doc runtime renders a KChart figure and supports numbered xrefs and export
     })()`);
     await waitFor(page, 'document.querySelectorAll(".cm-item").length === 1', '保存后的评论面板');
 
+    await waitFor(page, `document.querySelector('.viz-body svg').width.baseVal.value === document.querySelector('.main').clientWidth - 40`, '批注占列后重排');
+    assert.ok(await page.evaluate(`document.querySelector('.cm-panel').getBoundingClientRect().left > document.querySelector('.main').getBoundingClientRect().right`));
     const comment = await page.json(`JSON.stringify((() => ({
       quote: document.querySelector('.cm-item .cm-quote')?.textContent,
       body: document.querySelector('.cm-item .cm-text')?.textContent,
@@ -120,6 +122,85 @@ test('doc runtime renders a KChart figure and supports numbered xrefs and export
     assert.equal(await page.evaluate('document.querySelector(".cm-editor").hidden'), true);
   } finally {
     await page?.close();
+    await browser?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('document figures reflow at container width and expand without losing anchors or source', { skip: !chrome && '未找到 Chrome' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'htmlview-doc-layout-'));
+  const source = join(dir, 'charts.md');
+  const file = join(dir, 'charts.html');
+  const spec = JSON.stringify({ chart: 'bar', title: '订单量', data: [{ q: '甲', v: 3 }, { q: '乙', v: 4 }], encode: { category: 'q', value: 'v' } });
+  const chart = '```kchart\n' + spec + '\n```';
+  const diagram = '```mermaid\n---\ntitle: 履约\n---\nflowchart LR\nA[支付] --> B{命中?} -->|是| C[发货]\nB -->|否| D[查询仓库] --> C\n```';
+  writeFileSync(source, ['# 订单', '## 变化', '正文。', ':::grid 3', chart, chart, chart, ':::', chart, chart,
+    ':::grid 2', diagram, diagram, ':::', ':::grid 1:2', '左栏', chart, ':::', ':::grid 2:1', '左侧宽文字', chart, ':::',
+    '| 名称 | 状态 |\n|---|---|\n| 甲 | 正常 |'].join('\n\n'));
+  let browser;
+  try {
+    await buildDoc([source, '--out', file, '--width', '100%']);
+    browser = await launchBrowser({ chromePath: chrome });
+    const page = await browser.newPage();
+    const viewport = width => page.setViewport({ width, height: 900 });
+    await viewport(1920);
+    await page.goto(pathToFileURL(file).href);
+    await page.evaluate(`window.q = s => document.querySelector(s); window.all = s => [...document.querySelectorAll(s)];`);
+    await waitFor(page, `all('.viz-expand').length === 9 && all('.viz-body svg').length === 9`, '九张图挂载');
+    assert.deepEqual(await page.evaluate(`all('.grid').map(g => g.dataset.cols)`), ['3', '2', '1:2', '2:1']);
+    assert.deepEqual(await page.evaluate(`all('.fig-num').map(n => n.textContent)`), Array.from({ length: 9 }, (_, i) => `图 ${i + 1}`));
+    assert.ok(await page.evaluate(`q('.main').clientWidth === 1584 && q('.doc-body p').clientWidth === 900 && q('.table-wrap').offsetWidth === q('.main').clientWidth`));
+    const fit = `all('.viz-body').filter(b => b.parentNode.querySelector('pre[data-viz="kchart"]')).every(b => b.querySelector('svg')?.width.baseVal.value === b.clientWidth - 40)`;
+    for (const [width, columns] of [[1920, 3], [1280, 3], [390, 1], [1100, 1], [1440, 3], [2560, 3], [3840, 3]]) {
+      await viewport(width);
+      await waitFor(page, fit, '容器变化后按真实宽度重排');
+      const sizes = await page.evaluate(`(() => {
+        const cards = all('.viz-figure'), top = cards[0].offsetTop;
+        return { count: cards.filter(c => c.offsetTop === top).length, solo: cards.slice(3, 5).map(c => c.clientWidth),
+          main: q('.main').clientWidth, page: document.documentElement.scrollWidth,
+          aligned: all('.doc-head, h2, section > p, .grid, .table-wrap').every(e => e.offsetLeft === q('.doc-head').offsetLeft),
+          ratios: all('.grid').slice(2).map(g => [...g.children].map(el => el.clientWidth)),
+          overflow: q('#fig-viz-6 .viz-body').scrollWidth - q('#fig-viz-6 .viz-body').clientWidth };
+      })()`);
+      assert.equal(sizes.page, width);
+      assert.equal(sizes.count, columns, `视口 ${width}`);
+      assert.deepEqual(sizes.solo, [sizes.main, sizes.main], '未分组的相邻数据图也不并排');
+      assert.equal(sizes.main, width - (width === 390 ? 24 : 336));
+      assert.ok(sizes.aligned, JSON.stringify(sizes));
+      const [[a, b], [c, d]] = sizes.ratios;
+      if (columns === 1) assert.deepEqual([a, b, c, d], Array(4).fill(sizes.main));
+      else assert.ok(Math.abs(a * 2 - b) <= 1 && Math.abs(d * 2 - c) <= 1, JSON.stringify(sizes));
+      if (width === 390) assert.ok(sizes.overflow > 0, '手机局部滚动');
+      else await waitFor(page, `all('.viz-body').every(b => b.scrollWidth <= b.clientWidth + 1)`, '宽图可换行时不截断');
+    }
+    await page.evaluate(`window.original = q('#fig-viz-1 .viz-body svg'); q('.viz-expand').focus(); q('.viz-expand').click()`);
+    await waitFor(page, `q('dialog[open] .viz-body svg')`, '放大重绘');
+    assert.ok(await page.evaluate(`q('dialog .viz-body svg').clientWidth > original.clientWidth && q('dialog').contains(document.activeElement)`));
+    assert.ok(await page.evaluate(`new Set(all('[id]').map(n => n.id)).size === all('[id]').length`));
+    assert.equal(await page.evaluate(`q('dialog pre').textContent`), spec);
+    assert.ok(await page.evaluate(`q('.viewer-tools [title="放大"]').click(); q('dialog .viz-body').scrollWidth > q('dialog .viz-body').clientWidth`));
+    await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await waitFor(page, `!q('dialog') && document.activeElement === q('.viz-expand')`, '退出后焦点还原');
+    assert.ok(await page.evaluate(`original === q('#fig-viz-1 .viz-body svg') && all('.fig-num').length === 9`));
+    await page.evaluate(`document.documentElement.dataset.mode = 'export'`);
+    assert.equal(await page.evaluate(`q('.viz-expand').offsetWidth`), 0);
+    await page.setMedia('print');
+    await viewport(688);
+    await waitFor(page, `all('.viz-figure').every(f => f.clientWidth === 688 && !f.querySelector('button').offsetWidth)`, '打印单列');
+    await page.setMedia('');
+    await viewport(1920);
+    writeFileSync(source, ['# 普通文档', '## 内容', '正文。', chart, chart].join('\n\n'));
+    await buildDoc([source, '--out', file, '--width', '800px']);
+    await page.goto(pathToFileURL(file).href);
+    assert.equal(await page.evaluate(`document.querySelector('.main').clientWidth`), 800);
+    assert.equal(await page.evaluate(`document.querySelectorAll('.grid').length`), 0);
+    await buildDoc([source, '--out', file, '--width', '90%']);
+    await page.goto(pathToFileURL(file).href);
+    assert.equal(await page.evaluate(`document.querySelector('.main').clientWidth`), 1456);
+    await buildDoc([source, '--out', file, '--type', 'explainer', '--width', '1440px']);
+    await page.goto(pathToFileURL(file).href);
+    assert.ok(await page.evaluate(`!document.querySelector('.side') && document.querySelector('.main').clientWidth === 1440`));
+  } finally {
     await browser?.close();
     rmSync(dir, { recursive: true, force: true });
   }

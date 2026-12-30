@@ -276,17 +276,7 @@ details.fold > .fold-body { padding: var(--sp-2) var(--sp-3) var(--sp-1); border
 .tl-desc { display: block; color: var(--fg-3); font-size: var(--fs-small); line-height: 1.6; }
 .timeline > li[aria-current="step"] .tl-date { color: var(--accent); font-weight: 600; }
 
-/* 网格卡片：data-cols 取 2 或 3，窄屏单列 */
-.grid { display: grid; grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr)); gap: var(--sp-3); margin: var(--sp-4) 0; }
-.grid[data-cols="2"] { --cols: 2; }
-.grid[data-cols="3"] { --cols: 3; }
-.card { padding: var(--sp-3) var(--sp-4); border: 1px solid var(--line); border-radius: var(--radius); background: var(--block-bg); }
-.card-title { display: block; margin-bottom: var(--sp-1); color: var(--fg-1); font-size: var(--fs-dense); line-height: 1.5; font-weight: 600; }
-.card p, .card li { color: var(--fg-2); font-size: var(--fs-small); line-height: 1.6; }
-.card ul, .card ol { margin: var(--sp-1) 0 0; padding-left: 1.2em; }
-.card > :last-child { margin-bottom: 0; }
 @media (max-width: 639px) {
-  .grid { grid-template-columns: minmax(0, 1fr); }
   .viz-body { padding: var(--sp-3); }
 }
 
@@ -306,8 +296,6 @@ details.fold > .fold-body { padding: var(--sp-2) var(--sp-3) var(--sp-1); border
 .cm-error { margin-right: auto; color: var(--danger); font-size: var(--fs-micro); }
 .cm-save { border-color: var(--accent); background: var(--accent); color: var(--bg); }
 .cm-save:hover { background: var(--accent); color: var(--bg); opacity: .9; }
-.cm-panel { position: sticky; top: 0; align-self: start; box-sizing: border-box; height: 100vh; overflow-y: auto; padding: 0 0 var(--sp-6) var(--sp-1); background: var(--bg); scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
-.cm-head { position: sticky; top: 0; display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-6) var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--line); background: var(--bg); }
 .cm-title { margin-right: auto; color: var(--fg-1); font-size: var(--fs-small); white-space: nowrap; }
 .cm-list { margin: 0; padding: 0 var(--sp-2); list-style: none; }
 .cm-item { display: grid; gap: var(--sp-2); margin: 0; padding: var(--sp-3) 0; border-bottom: 1px solid var(--line); }
@@ -331,26 +319,78 @@ details.fold > .fold-body { padding: var(--sp-2) var(--sp-3) var(--sp-1); border
 }
 
 /* 评论面板为独立版面列，避免遮挡正文；窄屏放在正文之后。 */
-@media screen and (min-width: 1408px) {
-  .page { grid-template-columns: var(--side) minmax(0, var(--measure)) var(--side); }
-  html.cm-open:not([data-mode="export"])[data-layout="single"] .page { display: grid; }
-  html.cm-open:not([data-mode="export"])[data-layout="single"] .main { grid-column: 2; max-width: none; margin: 0; }
-}
-@media screen and (min-width: 1280px) and (max-width: 1407px) {
+@media screen and (min-width: 1280px) {
   html.cm-open:not([data-mode="export"]) .page { grid-template-columns: var(--side) minmax(0, var(--measure)) var(--side); }
   html.cm-open:not([data-mode="export"])[data-layout="single"] .page { display: grid; grid-template-columns: minmax(0, var(--measure)) var(--side); }
-  html.cm-open:not([data-mode="export"])[data-layout="single"] .main { max-width: none; margin: 0; }
+  html.cm-open:not([data-mode="export"])[data-layout="single"] .main { grid-column: 1; max-width: none; margin: 0; }
 }
-@media screen and (min-width: 720px) and (max-width: 1279px) {
-  html.cm-open:not([data-mode="export"]) .page { display: grid; grid-template-columns: minmax(0, var(--measure)) var(--side); }
-  html.cm-open:not([data-mode="export"]) .side { display: none; }
-  html.cm-open:not([data-mode="export"]) .toc-mobile { display: block; }
-  html.cm-open:not([data-mode="export"]) .main { max-width: none; margin: 0; }
+
+/* 像素值限制主栏；百分比控制含目录和批注的整个页面。窄屏优先保留内容空间。 */
+@media screen {
+  html[data-doc-width] .page { --measure: var(--doc-width, 800px); --wide: 0px; }
+  html[data-doc-width$="%"] .page { --measure: 100%; }
+  @media (min-width: 960px) {
+    html[data-doc-width$="%"] .page {
+      --page-floor: calc(944px + var(--side) + var(--sp-7));
+      padding-inline: max(var(--sp-6), min((100% - var(--doc-width, 100%)) / 2, (100% - var(--page-floor)) / 2));
+    }
+    html[data-layout="single"] .page, html[data-mode="export"] .page { --page-floor: 944px; }
+  }
+  .main { container-type: inline-size; }
+  .main :is(p, ul, ol, dl, blockquote):not(.grid > *) { max-width: 900px; }
+  @container (min-width: 1160px) {
+    .doc-head h1 { font-size: 30px; }
+    .doc-body h2 { font-size: 22px; }
+    :is(.doc-body, .main) > section > p, .doc-lede { font-size: 16px; }
+  }
+  /* 指定每格所占的份数；遇到确实放不下的图才换行，不缩字，也不合并相邻行。 */
+  .main .grid[data-cols] {
+    display: flex; flex-wrap: wrap; gap: 16px; margin: 18px 0 var(--sp-4);
+    --cell: calc((100% - 16px) / 2);
+  }
+  .main .grid[data-cols="3"] { --cell: calc((100% - 32px) / 3); }
+  .main .grid:is([data-cols="1:2"], [data-cols="2:1"]) { --cell: calc((100% - 16px) / 3); }
+  .main .grid[data-cols] > * {
+    flex: 1 1 var(--cell); min-width: min(100%, var(--viz-min-width, 0px)); margin: 0;
+  }
+  .main .grid[data-cols="1:2"] > :nth-child(even),
+  .main .grid[data-cols="2:1"] > :nth-child(odd) { flex-basis: calc(2 * var(--cell)); }
+  .main .grid[data-cols] > .viz-figure { display: flex; flex-direction: column; }
+  .main .grid[data-cols] .fig-heading { text-wrap: balance; }
+  .main .grid[data-cols] > .viz-figure > .viz-body { margin-block: auto; }
+  .main .grid[data-cols] > .table-wrap { align-self: start; }
+  @container (max-width: 920px) { .main .grid[data-cols]:not([data-cols="2"]) { --cell: 100%; } }
+  @container (max-width: 640px) { .main .grid[data-cols] { --cell: 100%; } }
+  .viz-body > svg { margin-inline: auto; }
 }
-@media screen and (max-width: 719px) {
-  html.cm-open:not([data-mode="export"]) .main { padding-bottom: var(--sp-6); }
-  .cm-panel { position: static; max-width: var(--measure); height: auto; overflow: visible; margin: 0 auto; padding: 0 0 var(--sp-6); border-top: 1px solid var(--line); }
-  .cm-head { padding-top: var(--sp-3); }
+
+/* 放大时在独立容器重新排图；仅手动缩放改变 SVG 的显示倍率。 */
+.viz-viewer { display: none; }
+@media screen {
+  html:not([data-mode="export"]) .viz-figure > figcaption:has(.viz-expand) { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .viz-figure > figcaption > .viz-expand { grid-column: 3; }
+  html:has(.viz-viewer[open]) { overflow: hidden; }
+  html:not([data-mode="export"]) .viz-viewer[open] {
+    display: block; width: calc(100% - 24px); max-width: none; max-height: calc(100dvh - 24px);
+    padding: 0; border: 1px solid var(--line-2); border-radius: var(--card-radius);
+    background: var(--surface); color: var(--fg-1); overscroll-behavior: contain;
+  }
+  .viz-viewer::backdrop { background: rgb(0 0 0 / 55%); }
+  .viewer-tools {
+    position: sticky; top: 0; z-index: 1; display: flex; gap: 6px; justify-content: end;
+    padding: 8px 12px; background: var(--surface); border-bottom: 1px solid var(--line);
+  }
+  .viewer-tools button {
+    min-width: 36px; height: 36px; cursor: pointer; border: 1px solid var(--line); border-radius: var(--radius-sm);
+    background: var(--surface); color: var(--fg-2); font: 20px/1 var(--font-sans);
+  }
+  .viewer-tools button:nth-child(2) { width: 64px; font-size: var(--fs-dense); }
+  .viewer-tools button:last-child { margin-left: 10px; }
+  .viewer-tools button:disabled { opacity: .5; cursor: default; }
+  .viewer-tools button:enabled:hover { color: var(--fg-1); border-color: var(--line-2); }
+  .viz-viewer .viz-figure { margin: 0; }
+  .viz-viewer .viz-body { max-height: max(120px, 100dvh - 180px); overflow: auto; }
+  .viz-viewer .viz-body > svg { zoom: var(--figure-zoom, 100%); }
 }
 
 /* 打印：深色主题换成素白配色，亮色主题只把页面底换成白；展开折叠，隐藏导航与交互控件 */
@@ -368,7 +408,8 @@ details.fold > .fold-body { padding: var(--sp-2) var(--sp-3) var(--sp-1); border
   .stats { grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); }
   body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .page { display: block; padding: 0; }
-  .main { max-width: none; padding: 0; }
+  html[data-doc-width] .page .main { max-width: none; padding: 0; }
+  .main .grid[data-cols] { display: block; }
   .table-wrap, .viz-body { overflow: visible; }
   /* 纸上不能横向滚动：代码长行折行，diff 的整行底色跟着折行 */
   :is(pre, .code pre) { overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; }

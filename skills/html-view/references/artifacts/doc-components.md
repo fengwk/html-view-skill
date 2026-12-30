@@ -6,7 +6,7 @@
 
 - 使用语义化标题、段落、有序/无序列表和表格。表格用于字段对照、决策项和少量精确数据，不用空格手工排版。
 - 需要突出结论时用文首摘要；`plan`、`report`、`one-pager` 的骨架已带这一块。只有能帮助读者扫读时，才给章节加一句 `<p class="lead">`。普通说明文档按读者任务排序，不套用看板式结构。
-- 手写 HTML 提示条用 `<div class="note" data-k="warn"><b class="note-k">注意</b><div>写明条件与影响。</div></div>`。`data-k` 按语义取 `accent`、`ok`、`info`、`warn`、`danger`、`new` 或 `neutral`，不用固定颜色。Markdown 提示条写法见[文档流程](doc.md#从-markdown-构建)。
+- 手写 HTML 提示条用 `<div class="note" data-k="warn"><b class="note-k">注意</b><div>写明条件与影响。</div></div>`。`data-k` 按语义取 `accent`、`ok`、`info`、`warn`、`danger`、`new` 或 `neutral`，不用固定颜色。
 - 次要材料用 `<details class="fold"><summary>…</summary><div class="fold-body">…</div></details>`。没有分组价值时用普通段落或列表。
 
 摘要、指标、步骤和时间线的结构如下；Markdown 源里也可以直接写这些 HTML 块。指标的 `stat-d` 用 `data-k` 表示好坏（`ok`、`warn`、`danger`），不表示涨跌方向，不写时为中性色。时间线的当前项加 `aria-current="step"`。
@@ -36,6 +36,8 @@
 <pre data-viz="kchart" id="fig-enrollment">{"chart":"bar","title":"新注册用户逐季增长","data":[{"quarter":"Q1","users":120},{"quarter":"Q2","users":150}],"encode":{"category":"quarter","value":"users"}}</pre>
 ```
 
+手写 HTML 用 `<div class="grid" data-cols="2">` 表达一行两列，按阅读顺序直接放两个 `pre`，或一个 `p` 和一个 `pre`。`data-cols` 取对应 Markdown 网格的列数或比例。通栏内容放在网格外，不手写派生图卡、列宽样式或脚本。
+
 正文与图形输入只保存源码；派生 SVG 由运行时生成，不写回文件。图题写在源码内，不能另加一份与图形不一致的 HTML 标题。跨图链接引用该元素的 `id`：
 
 ```html
@@ -46,7 +48,7 @@
 
 ## 代码
 
-普通代码使用 `pre > code`，按需给出语言 class。Prism 在离线文档外壳中提供高亮；高亮是呈现增强，不改变代码内容和语义。长行允许横向滚动，不用插入硬换行改变原始代码。
+普通代码使用 `<pre data-lang="js"><code>…</code></pre>`，`data-lang` 填 Prism 的语言名或别名。Prism 在离线文档外壳中提供高亮；高亮是呈现增强，不改变代码内容和语义。长行允许横向滚动，不用插入硬换行改变原始代码。
 
 ## 评论
 

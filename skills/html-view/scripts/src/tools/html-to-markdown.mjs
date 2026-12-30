@@ -5,6 +5,8 @@ import {
 import { contentRegions } from '../shared/content-regions.mjs';
 import { collapse, decodeEntities, lineAt } from '../shared/html-util.mjs';
 import { VIZ_SYNTAXES } from '../shared/viz.mjs';
+import { inspectGrid } from '../shared/doc-layout.mjs';
+import { noteLabels } from '../shared/locale.mjs';
 
 const DISCARD = new Set([
   'script', 'style', 'template', 'noscript', 'nav', 'head', 'meta', 'link', 'base', 'title',
@@ -261,6 +263,11 @@ function renderBlock(node, ctx) {
     return `${'#'.repeat(level)} ${text}${id ? ` {#${id}}` : ''}`.trimEnd();
   }
   if (name === 'p') return inline(node.children, ctx).trim();
+  const grid = inspectGrid(node);
+  if (grid?.cells && !grid.cells.some(discarded)) {
+    const blocks = grid.cells.map(cell => renderGridCell(cell, ctx));
+    if (blocks.every(Boolean)) return `:::grid ${grid.cols}\n\n${blocks.join('\n\n')}\n\n:::`;
+  }
   if (['div', 'section', 'article', 'header', 'footer', 'aside', 'main', 'body', 'html', 'form', 'fieldset', 'address', 'center', 'hgroup'].includes(name)) {
     return renderContainer(node.children, ctx);
   }
@@ -280,6 +287,24 @@ function renderBlock(node, ctx) {
   }
   if (name === 'figcaption') return figureCaption(node, ctx);
   return renderContainer(node.children, ctx);
+}
+
+// 每个直接子元素读回为一个块，避免提示标签和正文在下一次构建时变成两格。
+function renderGridCell(cell, ctx) {
+  const children = cell.children.filter(n => isElement(n) && !discarded(n));
+  if (cell.name === 'div' && attr(cell, 'class') === 'note' && children.length === 2
+    && attr(children[0], 'class') === 'note-k' && children[1].name === 'div') {
+    const kind = attr(cell, 'data-k');
+    const alert = { info: 'NOTE', warn: 'WARNING', danger: 'CAUTION' }[kind];
+    if (alert && ['zh', 'en'].some(lang => noteLabels(lang)[kind] === plainText(children[0]))) {
+      return `> [!${alert}]\n${renderBlockquote(children[1], ctx)}`;
+    }
+  }
+  const text = renderBlock(cell, ctx).trim();
+  if (cell.name !== 'pre' && text.includes('\n\n')) {
+    return text.split('\n').map(line => line ? `> ${line}` : '>').join('\n');
+  }
+  return text;
 }
 
 function collectListItems(node, out = []) {

@@ -5,6 +5,9 @@ import { isZhLang, noteLabels } from './locale.mjs';
 import { keepNumberUnits } from './html-util.mjs';
 import { vizMarkup, VIZ_SYNTAXES } from './viz.mjs';
 import { relinkAnchors } from './relink.mjs';
+import { GRID_HELP, gridSize, inspectGrid } from './doc-layout.mjs';
+import { parseHTML } from './dom.mjs';
+import { fail } from './output.mjs';
 
 // 中日韩字符（含全角标点、假名、谚文）：软换行两侧都是它们时不插空格
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff00-\uffef]/u;
@@ -21,6 +24,8 @@ const IMPORT_LABELS = {
 const langOf = (ctx) => (isZhLang(ctx?.lang) ? 'zh' : 'en');
 const labelsOf = (ctx) => IMPORT_LABELS[langOf(ctx)];
 
+const GRID_OPEN = /^ {0,3}:::grid(?:[ \t]+(.*))?$/;
+const GRID_CLOSE = /^ {0,3}:::[ \t]*$/;
 const ITEM_RE = /^( *)([-*+]|\d{1,9}[.)])([ \t]+)(.*)$/;
 const DELIM_ROW = /^ {0,3}\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 const HR_RE = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
@@ -263,11 +268,12 @@ function isTableStart(lines, i) {
     && DELIM_ROW.test(lines[i + 1]) && splitRow(lines[i]).length === splitRow(lines[i + 1]).length;
 }
 
-function startsBlock(lines, i) {
+function startsBlock(lines, i, ctx) {
   const line = lines[i];
   if (!line.trim()) return true;
   if (/^ {0,3}(`{3,}|~{3,})/.test(line)) return true;
   if (/^ {0,3}#{1,6}[ \t]+/.test(line)) return true;
+  if (ctx.grids && (GRID_OPEN.test(line) || GRID_CLOSE.test(line))) return true;
   if (HR_RE.test(line)) return true;
   if (/^ {0,3}>/.test(line)) return true;
   if (ITEM_RE.test(line)) return true;
@@ -293,7 +299,7 @@ function paragraph(lines, i, ctx) {
   while (i < lines.length) {
     const line = lines[i];
     if (!line.trim()) break;
-    if (buf.length && startsBlock(lines, i)) break;
+    if (buf.length && startsBlock(lines, i, ctx)) break;
     buf.push(line);
     i += 1;
   }
@@ -314,7 +320,7 @@ function blockquote(lines, i, ctx) {
       i += 1;
       continue;
     }
-    if (line.trim() && buf.length && !startsBlock(lines, i)) {
+    if (line.trim() && buf.length && !startsBlock(lines, i, ctx)) {
       buf.push(line);
       i += 1;
       continue;
@@ -382,7 +388,7 @@ function buildList(lines, ctx) {
   return `<${tag}${cls}>\n${lis.join('\n')}\n</${tag}>`;
 }
 
-function list(lines, i, ctx) {
+function list(lines, i, ctx, grid) {
   const firstIndent = indentOf(lines[i]);
   const ordered = /^\d/.test(ITEM_RE.exec(lines[i])[2]);
   const collected = [];
@@ -394,8 +400,9 @@ function list(lines, i, ctx) {
       if (j >= lines.length) break;
       const m = ITEM_RE.exec(lines[j]);
       const ind = indentOf(lines[j]);
-      if (m && ind === firstIndent && /^\d/.test(m[2]) !== ordered) break;
-      if ((m && ind >= firstIndent) || (ind > firstIndent && !startsBlock(lines, j))) {
+      // 网格中空行后的同级列表另占一格；不改变普通 Markdown 的松散列表。
+      if (m && ind === firstIndent && (grid || /^\d/.test(m[2]) !== ordered)) break;
+      if ((m && ind >= firstIndent) || (ind > firstIndent && !startsBlock(lines, j, ctx))) {
         collected.push('');
         i += 1;
         continue;
@@ -458,9 +465,9 @@ function details(lines, i, ctx) {
   };
 }
 
-function rawHtml(lines, i) {
+function rawHtml(lines, i, grid) {
   const buf = [];
-  while (i < lines.length && lines[i].trim()) {
+  while (i < lines.length && lines[i].trim() && !(grid && GRID_CLOSE.test(lines[i]))) {
     buf.push(lines[i]);
     i += 1;
   }
@@ -470,10 +477,37 @@ function rawHtml(lines, i) {
 /** 块级解析：产出 {kind:'html'|'heading'|'code'} 的序列。 */
 export function renderBlocks(lines, ctx) {
   const items = [];
+  // 复用块解析器切分每一格。图形和代码围栏会整块消费，源码中的 ::: 不是结束标记。
+  let grid = null;
+  const gridError = (message) => fail('BAD_VALUE', `:::grid ${message}`, {
+    next: GRID_HELP,
+  });
   let i = 0;
   while (i < lines.length) {
     const line = lines[i];
     if (!line.trim()) {
+      i += 1;
+      continue;
+    }
+    const open = ctx.grids && GRID_OPEN.exec(line);
+    if (open) {
+      if (grid) gridError('不能嵌套');
+      const cols = (open[1] ?? '').trim();
+      if (!gridSize(cols)) gridError(`分栏无效：${cols || '未指定'}`);
+      grid = { cols, start: items.length };
+      i += 1;
+      continue;
+    }
+    if (grid && GRID_CLOSE.test(line)) {
+      const cells = items.splice(grid.start);
+      const count = gridSize(grid.cols);
+      if (cells.length !== count) gridError(`${grid.cols} 应有 ${count} 个内容块，实际有 ${cells.length} 个`);
+      const html = `<div class="grid" data-cols="${grid.cols}">\n${renderItems(cells)}\n</div>`;
+      // 一块原生 HTML 可能包含多个兄弟元素；引用和折叠里的块也可能包含嵌套网格。
+      const row = inspectGrid(parseHTML(html).children[0]);
+      if (!row?.cells) gridError(row?.error ?? '每格只放一个直接子元素');
+      items.push({ kind: 'html', html });
+      grid = null;
       i += 1;
       continue;
     }
@@ -508,6 +542,7 @@ export function renderBlocks(lines, ctx) {
     }
     const heading = /^ {0,3}(#{1,6})[ \t]+(.*?)\s*$/.exec(line);
     if (heading) {
+      if (grid) gridError('内不放章节标题，请先用 ::: 结束网格');
       const level = ctx.levelOf(heading[1].length);
       // 标题末尾的 {#id} 是这个标题的固定 id，交叉引用和链接靠它，不随章节顺序变化
       const [, text, id] = /^(.*?)(?:\s*\{#([A-Za-z][\w-]*)\})?$/.exec(heading[2].replace(/\s+#+\s*$/, '').trim());
@@ -539,7 +574,7 @@ export function renderBlocks(lines, ctx) {
       continue;
     }
     if (ITEM_RE.test(line)) {
-      const r = list(lines, i, ctx);
+      const r = list(lines, i, ctx, grid);
       items.push({ kind: 'html', html: r.html });
       i = r.next;
       continue;
@@ -551,7 +586,7 @@ export function renderBlocks(lines, ctx) {
       continue;
     }
     if (HTML_BLOCK.test(line)) {
-      const r = rawHtml(lines, i);
+      const r = rawHtml(lines, i, grid);
       items.push({ kind: 'html', html: r.html });
       i = r.next;
       continue;
@@ -560,6 +595,7 @@ export function renderBlocks(lines, ctx) {
     items.push({ kind: 'html', html: r.html });
     i = r.next;
   }
+  if (grid) gridError(`${grid.cols} 缺少结束标记 :::`);
   return items;
 }
 
@@ -613,11 +649,11 @@ function stripManualNumbers(items, ctx) {
 /**
  * 把 Markdown 转成 HTML 内容区。
  * @param {string} md Markdown 原文
- * @param {{lang?: string, baseDir?: string, outDir?: string|null, title?: string, renderViz?: (syntax: string, source: string, options: {id: string, lang: string}) => string}} options
+ * @param {{grids?: boolean, lang?: string, baseDir?: string, outDir?: string|null, title?: string, renderViz?: (syntax: string, source: string, options: {id: string, lang: string}) => string}} options
  * @returns {{title: string|null, content: string}}
  */
 export function markdownToContent(md, {
-  lang = 'zh', baseDir = process.cwd(), outDir = null, title: override = null, renderViz,
+  grids = true, lang = 'zh', baseDir = process.cwd(), outDir = null, title: override = null, renderViz,
 } = {}) {
   const langKey = isZhLang(lang) ? 'zh' : 'en';
   const labels = IMPORT_LABELS[langKey];
@@ -631,7 +667,7 @@ export function markdownToContent(md, {
     return 4;
   };
   const ctx = {
-    baseDir, levelOf, lang: langKey, title: override ?? meta.title ?? null, renderViz,
+    grids, baseDir, levelOf, lang: langKey, title: override ?? meta.title ?? null, renderViz,
   };
   const items = renderBlocks(lines, ctx);
   // 前言区原文按 ```yaml 代码块渲染，与手写代码块同形（doc.js 因此自动给复制按钮），字段不丢。

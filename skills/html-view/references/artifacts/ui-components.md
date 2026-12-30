@@ -1,6 +1,6 @@
 # 界面稿组件清单
 
-写入屏幕内容前读本文件；屏幕/状态与交互时序见 [ui.md](ui.md)。以下 class 均来自当前 `html-view/assets/page/ui.css`，交互属性由 `html-view/assets/page/ui.js` 实际读取。`ui-*` 是外壳运行时的私有 class，不要写进内容区。
+编写屏幕内容时，按下表选择组件和交互属性。`ui-*` 是外壳运行时的私有 class，不要写进内容区。
 
 ## 结构与布局
 
@@ -35,7 +35,7 @@
 | `seg` | 分段选择控件；按钮用 `aria-pressed` 表示当前项。 |
 | `search` | 搜索控件外壳，内含 `i.icon` 和 `input[type="search"]`。 |
 
-`select` 和 `input[type="date"]` 保持原生值与校验源，由运行时增强为自绘控件。不要移除它们的 `required`、`min`、`max` 或关联的 label；脚本改值后派发冒泡的 `change`。完整键盘和表单语义见 [ui.md](ui.md#自绘下拉与日期控件)。
+`select` 和 `input[type="date"]` 保持原生值与校验源，由运行时增强为自绘控件。不要移除它们的 `required`、`min`、`max` 或关联的 label；脚本改值后派发冒泡的 `change`。
 
 ## 信息展示与浮层
 
@@ -83,7 +83,7 @@
 | `data-invalid` | 静态稿显式展示输入错误状态。 |
 | `data-action` | 按钮或链接由内容区行内脚本处理，脚本用 `[data-action="名称"]` 绑定。 |
 
-自定义样式只放内容区开头的一个 `<style>`；每个自定义类以 `x-` 开头，颜色、字号和间距用下方的[样式变量](#样式变量)、`currentColor` 或透明色，不使用固定颜色。自定义行内脚本只写原型逻辑，切屏、切状态和开关弹窗调用 `window.htmlviewUI`（见[界面稿流程](ui.md#行内脚本)）；不能加入事件属性、外链资源或远程依赖。
+自定义样式只放内容区开头的一个 `<style>`；每个自定义类以 `x-` 开头，颜色、字号和间距用下方的[样式变量](#样式变量)、`currentColor` 或透明色，不使用固定颜色。自定义行内脚本只写原型逻辑，切屏、切状态和开关弹窗调用 `window.htmlviewUI`；不能加入事件属性、外链资源或远程依赖。
 
 ## 样式变量
 
@@ -102,7 +102,7 @@
 | 间距 | `--ui-sp-1`…`--ui-sp-7` | 4、8、12、16、24、32、48px |
 | 控件 | `--control-h`、`--gap` | 控件高度 40px、间距 12px；`compact` 为 32px、8px |
 | 字体 | `--font`、`--font-mono` | 界面字体和等宽字体 |
-| 图 | `--viz-1`…`--viz-6`、`--viz-frame-1`…等 | 数据系列色；手写 SVG 的结构配色见[手写 SVG](../guides/custom-svg.md) |
+| 图 | `--viz-1`…`--viz-6`、`--viz-frame-1`…等 | 数据系列色 |
 
 ## 图标名
 

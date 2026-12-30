@@ -18,7 +18,7 @@
 
 ## 图型 `radar`
 
-- 必需角色：`label`、`dimensions`；可选：`id`。`dimensions` 为字段名数组，3–6 个维度；每个维度字段都必须显式写 `fields.<字段>.domain`，记录值非负。最多 24 个实体。无 variant 参数。
+- 必需角色：`label`、`dimensions`；可选：`id`。`dimensions` 为字段名数组，3–6 个维度；每个维度字段都必须显式写 `fields.<字段>.domain`，范围须覆盖实际观测值。最多 24 个实体。无 variant 参数。
 
 ## 图型 `parallel`
 
@@ -26,7 +26,7 @@
 
 ## cynefin-beta
 
-Cynefin 情境框架：`complex`、`complicated`、`clear`、`chaotic`、`confusion` 五个域下逐行写带引号的条目，`complex --> complicated: "说明"` 表示域之间的迁移；可用正文 `title`。域边界为固定几何，不随机抖动。也接受 `cynefin-beta:` 表头。前置 `config.cynefin.showDomainDescriptions: false` 可隐藏域的决策描述；默认显示。条目支持实体及[通用样式、链接和图标](../diagrams/mermaid.md)；可按域名或条目 ID（例如 `complex-0` 为该域首项）指定样式与链接。中心区域保留所有条目，自环迁移省略并提示；无法识别的域或语句会报错。
+Cynefin 情境框架：`complex`、`complicated`、`clear`、`chaotic`、`confusion` 五个域下逐行写带引号的条目，`complex --> complicated: "说明"` 表示域之间的迁移；可用正文 `title`。域边界为固定几何，不随机抖动。也接受 `cynefin-beta:` 表头。前置 `config.cynefin.showDomainDescriptions: false` 可隐藏域的决策描述；默认显示。条目支持实体及通用样式、链接和图标；可按域名或条目 ID（例如 `complex-0` 为该域首项）指定样式与链接。中心区域保留所有条目，自环迁移省略并提示；无法识别的域或语句会报错。
 
 ## 可运行示例
 

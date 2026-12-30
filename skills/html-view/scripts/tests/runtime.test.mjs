@@ -137,6 +137,16 @@ test('viz host copies the declaration from the caption, reports safe errors, and
     await page.evaluate('HtmlViewViz.relayout({media:"screen"})');
     const detached = await page.json('window.__svgEvents.removed');
     assert.ok(detached > 0, `redrawing detaches prior handlers: ${detached}`);
+    assert.equal(await page.evaluate(`(async () => {
+      const root = document.body.appendChild(document.createElement('div'));
+      root.append(document.querySelector('#good').cloneNode(true));
+      const dispose = HtmlViewViz.mountClones(root);
+      dispose();
+      await HtmlViewViz.ready();
+      const stale = !!root.querySelector('.viz-body svg');
+      root.remove();
+      return stale;
+    })()`), false, '销毁克隆时取消已排队但尚未执行的绘制');
     assert.equal(await page.json(`document.querySelectorAll('#good figcaption > button').length`), 1, '重排不会重复生成复制按钮');
     assert.ok(result.error, JSON.stringify(result));
     assert.equal(result.images, 0);

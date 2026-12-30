@@ -71,6 +71,6 @@
 ## 检查
 
 1. 运行 `htmlview audit`。
-2. 运行 `htmlview check`。手画图会另外检查文字重叠（`SVG_TEXT_OVERLAP`）、文字超出所在图形或画布（`SVG_TEXT_OVERFLOW`）、连线穿过文字（`SVG_LINE_ON_TEXT`）、箭头引用不存在的 marker（`SVG_MARKER_MISSING`）和箭头被后画的图形盖住（`SVG_ARROW_HIDDEN`）。宽图报 `PRINT_CLIP` 时按[显示与导出](check-export.md)换纸型或拆图。
+2. 运行 `htmlview check`。手画图会另外检查文字重叠（`SVG_TEXT_OVERLAP`）、文字超出所在图形或画布（`SVG_TEXT_OVERFLOW`）、连线穿过文字（`SVG_LINE_ON_TEXT`）、箭头引用不存在的 marker（`SVG_MARKER_MISSING`）和箭头被后画的图形盖住（`SVG_ARROW_HIDDEN`）。宽图报 `PRINT_CLIP` 时换纸型或拆图。
 3. 复制一份，用 `htmlview style <副本> --theme obsidian` 换成深色主题。两份各截一张图，和同一文档里的内置图对照：字号、线宽、圆角和底色应一致。
 4. 交付 PDF 时导出并查看实际 PDF。

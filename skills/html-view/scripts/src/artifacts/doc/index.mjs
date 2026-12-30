@@ -2,6 +2,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, relative, resolve, sep } from 'node:path';
 import { parseArgs } from '../../shared/args.mjs';
+import { DEFAULT_DOC_WIDTH, DOC_WIDTH_HELP, DOC_WIDTH_USAGE, GRID_HELP, inspectGrid, validDocWidth } from '../../shared/doc-layout.mjs';
+import { lineAt } from '../../shared/html-util.mjs';
+import { parseHTML, walkElements } from '../../shared/dom.mjs';
 import { emit, fail } from '../../shared/output.mjs';
 import { readAsset } from '../../shared/assets.mjs';
 import { markdownToContent } from '../../shared/markdown.mjs';
@@ -18,8 +21,8 @@ export const TYPES = Object.freeze({
   explainer: { layout: 'single' },
 });
 const TYPE_NAMES = Object.keys(TYPES).join('、');
-const usage = `htmlview doc new <file> --type <type> --title <标题> ${THEME_USAGE} [--lang <tag>] [--force]`;
-const buildUsage = `htmlview doc build <source.md> --out <file> [--type <type>] ${THEME_USAGE} [--lang <tag>] [--force]`;
+const usage = `htmlview doc new <file> --type <type> --title <标题> ${DOC_WIDTH_USAGE} ${THEME_USAGE} [--lang <tag>] [--force]`;
+const buildUsage = `htmlview doc build <source.md> --out <file> [--type <type>] ${DOC_WIDTH_USAGE} ${THEME_USAGE} [--lang <tag>] [--force]`;
 const esc = (value) => String(value).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 const langIsZh = (lang) => /^zh(?:-|$)/i.test(lang);
 const normalizeAssetPath = (path) => path.split(sep).join('/');
@@ -29,6 +32,12 @@ function validateType(type) {
     fail('UNKNOWN_TYPE', `未知文档类型：${type ?? ''}`, { next: `可选类型：${TYPE_NAMES}` });
   }
   return type;
+}
+
+function selectWidth(value, previous) {
+  const width = value ?? previous?.attrs['data-doc-width'] ?? DEFAULT_DOC_WIDTH;
+  if (!validDocWidth(width)) fail('USAGE', `无效的文档宽度：${width}。`, { next: DOC_WIDTH_HELP });
+  return width;
 }
 
 function parseDocShell(html, file, options) {
@@ -72,15 +81,15 @@ function docFrame(layout, lang) {
   return { before, after: '</main>\n</div>' };
 }
 
-function renderDoc({ type, title, content, theme, lang = 'zh-CN', source = null, id = randomUUID(), extraHead = '' }) {
+function renderDoc({ type, width, title, content, theme, lang = 'zh-CN', source = null, id = randomUUID(), extraHead = '', attrs = {}, meta = {} }) {
   validateType(type);
   const layout = TYPES[type].layout;
   const frame = docFrame(layout, lang);
   return renderShell({
     kind: 'doc', lang, title, theme, extraHead: retainedMeta(extraHead), ...frame,
-    attrs: { 'data-layout': layout },
-    meta: { 'doc:type': type, 'doc:id': id, ...(source ? { 'doc:source': source } : {}) },
-    styles: [readAsset('page/doc.css')],
+    attrs: { ...attrs, 'data-layout': layout, 'data-doc-width': width },
+    meta: { 'doc:type': type, 'doc:id': id, ...(source ? { 'doc:source': source } : {}), ...meta },
+    styles: [readAsset('page/doc.css'), `:root { --doc-width: ${width}; }`],
     content,
     scripts: [readAsset('vendor/prism.js'), readAsset('page/doc.js')],
   });
@@ -89,7 +98,7 @@ function renderDoc({ type, title, content, theme, lang = 'zh-CN', source = null,
 export async function newDoc(argv) {
   const { values, positionals } = parseArgs(argv, {
     type: { type: 'string' }, title: { type: 'string' }, ...themeOptions,
-    lang: { type: 'string' }, force: { type: 'boolean' },
+    width: { type: 'string' }, lang: { type: 'string' }, force: { type: 'boolean' },
   }, { positionals: [1, 1], usage });
   const file = resolve(positionals[0]);
   const type = validateType(values.type);
@@ -103,18 +112,19 @@ export async function newDoc(argv) {
   const theme = selectTheme(values, undefined, file);
   const skeleton = `${langIsZh(lang) ? '' : 'en/'}${type}.html`;
   const content = `\n${readAsset(`skeletons/${skeleton}`).replaceAll('{{title}}', esc(values.title)).replace(/\n+$/, '')}\n`;
-  const html = renderDoc({ type, title: values.title, content, theme, lang });
+  const width = selectWidth(values.width);
+  const html = renderDoc({ type, width, title: values.title, content, theme, lang });
   const documentModel = parseDocShell(html, file);
   if (documentModel.meta['doc:type'] !== type) fail('BAD_SHELL', '新文档类型元数据与所选类型不一致。', { next: '重试；不要手工改写 shell 元数据。' });
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, html);
-  emit({ file, kind: 'doc', type, theme: themeId(theme), layout: TYPES[type].layout, next: `htmlview audit ${file}` });
+  emit({ file, kind: 'doc', type, theme: themeId(theme), layout: TYPES[type].layout, width, next: `htmlview audit ${file}` });
 }
 
 export async function buildDoc(argv) {
   const { values, positionals } = parseArgs(argv, {
     out: { type: 'string' }, type: { type: 'string' }, ...themeOptions,
-    lang: { type: 'string' }, force: { type: 'boolean' },
+    width: { type: 'string' }, lang: { type: 'string' }, force: { type: 'boolean' },
   }, { positionals: [1, 1], usage: buildUsage });
   if (!values.out) fail('USAGE', '缺少 --out', { next: buildUsage });
   const source = resolve(positionals[0]);
@@ -137,14 +147,15 @@ export async function buildDoc(argv) {
     lang = values.lang ?? previous.lang;
   }
   validateType(type);
+  const width = selectWidth(values.width, previous);
   const theme = selectTheme(values, previous?.themeSnapshot ?? previous?.theme ?? undefined, file);
   const imported = markdownToContent(markdown, {
     lang, baseDir: dirname(source), outDir: dirname(file), renderViz: undefined,
   });
   const title = imported.title || previous?.title;
-  if (!title) fail('USAGE', 'Markdown 没有标题，请添加唯一的 # 标题、前言区 title，或通过 --type 外的标题参数指定标题', { next: buildUsage });
+  if (!title) fail('USAGE', 'Markdown 没有标题，请添加唯一的 # 标题或前言区 title', { next: buildUsage });
   const content = `\n${String(imported.content).replace(/\n+$/, '')}\n`;
-  const html = renderDoc({ type, title, content, theme, lang, source: sourceMetadata(source, file), id: previous?.meta['doc:id'], extraHead: previous?.extraHead });
+  const html = renderDoc({ type, width, title, content, theme, lang, source: sourceMetadata(source, file), id: previous?.meta['doc:id'], extraHead: previous?.extraHead });
   const current = parseDocShell(html, file);
   const original = existsSync(file) ? readFileSync(file, 'utf8') : null;
   const changed = html !== original;
@@ -153,7 +164,7 @@ export async function buildDoc(argv) {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, html);
   }
-  emit({ file, kind: 'doc', type, theme: themeId(theme), changed, source: sourceMetadata(source, file), changedParts, next: `htmlview audit ${file}` });
+  emit({ file, kind: 'doc', type, width, theme: themeId(theme), changed, source: sourceMetadata(source, file), changedParts, next: `htmlview audit ${file}` });
 }
 
 function headingParts(content) {
@@ -196,6 +207,17 @@ function layoutFailures(doc) {
   if (expected && doc.attrs['data-layout'] !== expected) {
     failures.push({ code: 'DOC_LAYOUT', where: { line: 1, part: 'shell', selector: 'html[data-layout]' }, detail: `${doc.meta['doc:type']} 应使用 ${expected} 版式。`, fix: '使用 htmlview style 重组文档外壳。', ref: 'artifacts/doc.md' });
   }
+  const width = doc.attrs['data-doc-width'];
+  if (width !== undefined && !validDocWidth(width)) {
+    failures.push({ code: 'DOC_LAYOUT', where: { line: 1, part: 'shell', selector: 'html[data-doc-width]' }, detail: `无效的文档宽度：${width}`, fix: '运行 htmlview style <file> --width 800px。', ref: 'artifacts/doc.md' });
+  }
+  if (/data-cols/i.test(doc.content)) walkElements(parseHTML(doc.content), (el) => {
+    const detail = inspectGrid(el)?.error;
+    if (detail) failures.push({
+      code: 'DOC_LAYOUT', where: { line: lineAt(doc.content, el.start, doc.contentLine), part: 'content', selector: '.grid[data-cols]' },
+      detail, fix: `每行一个网格，每格一个直接子元素。Markdown ${GRID_HELP}`, ref: 'artifacts/doc.md',
+    });
+  });
   if (doc.meta['doc:type'] === 'one-pager') {
     const count = [...doc.content.matchAll(/<h2\b/gi)].length;
     if (count > 5) failures.push({ code: 'DOC_ONE_PAGER_LENGTH', where: { line: doc.contentLine, part: 'content', selector: 'h2' }, detail: `一页纸包含 ${count} 节，超过 5 节。`, fix: '压缩到 5 节以内，待确认事项可列在末尾。', ref: 'artifacts/doc.md' });
@@ -229,26 +251,22 @@ export function parts(html, { file = '文件' } = {}) {
 
 export async function style(argv) {
   const { values, positionals } = parseArgs(argv, {
-    ...themeOptions, lang: { type: 'string' },
-  }, { positionals: [1, 1], usage: `htmlview style <file> ${THEME_USAGE} [--lang <lang>]` });
+    ...themeOptions, width: { type: 'string' }, lang: { type: 'string' },
+  }, { positionals: [1, 1], usage: `htmlview style <file> ${THEME_USAGE} ${DOC_WIDTH_USAGE} [--lang <lang>]` });
   const file = resolve(positionals[0]);
   if (!existsSync(file)) fail('FILE_NOT_FOUND', `文件不存在：${file}`, { next: '检查文件路径后重试' });
   const html = readFileSync(file, 'utf8');
   const doc = parseDocShell(html, file, { allowMissingVizScripts: true });
   if (values.lang && !/^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/.test(values.lang)) fail('USAGE', `语言标签不合法：${values.lang}`, { next: '使用 BCP 47 标签，例如 zh-CN、en、ja、pt-BR' });
   const type = validateType(doc.meta['doc:type']);
+  const width = selectWidth(values.width, doc);
   const theme = selectTheme(values, doc.themeSnapshot ?? doc.theme ?? undefined, file);
   const lang = values.lang ?? doc.lang;
-  const frame = docFrame(TYPES[type].layout, lang);
-  const updated = renderShell({
-    kind: 'doc', lang, title: doc.title, theme, ...frame,
-    attrs: { ...doc.attrs, 'data-layout': TYPES[type].layout }, meta: doc.meta,
-    extraHead: retainedMeta(doc.extraHead), styles: [readAsset('page/doc.css')], content: doc.content,
-    scripts: [readAsset('vendor/prism.js'), readAsset('page/doc.js')],
-  });
+  const updated = renderDoc({ type, width, lang, theme, title: doc.title, content: doc.content,
+    attrs: doc.attrs, meta: doc.meta, extraHead: doc.extraHead });
   parseDocShell(updated, file);
-  writeFileSync(file, updated);
-  emit({ file, kind: 'doc', type, theme: themeId(theme), changed: updated !== html, next: `htmlview audit ${file}` });
+  if (updated !== html) writeFileSync(file, updated);
+  emit({ file, kind: 'doc', type, width, theme: themeId(theme), changed: updated !== html, next: `htmlview audit ${file}` });
 }
 
 export const commands = Object.freeze({ new: newDoc, build: buildDoc });

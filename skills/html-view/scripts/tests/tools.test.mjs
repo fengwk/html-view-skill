@@ -265,6 +265,18 @@ test('check 有失败项时输出诊断并以退出码 1 结束', { skip: browse
   assert.ok(payload.failures.some((item) => item.code === 'SMALL_TEXT'));
 });
 
+test('文档命令公开宽度范围和分栏写法，图形与其他产物保留各自的参数', () => {
+  for (const args of [['doc', 'build'], ['doc', 'new'], ['style']]) {
+    const help = invoke([...args, '--help']);
+    assert.equal(help.exitCode, 0);
+    assert.match(help.stdout, /--width.*100%.*320px.*800px/);
+    if (args.includes('build')) assert.match(help.stdout, /:::grid 2、3、1:2、2:1/);
+  }
+  assert.match(invoke(['viz', 'render', '--help']).stdout, /--width <px>/);
+  assert.match(invoke(['data', 'init', '--help']).stdout, /--force/);
+  assert.doesNotMatch(invoke(['ui', 'new', '--help']).stdout, /--width/);
+});
+
 test('shot 与 export 的帮助明确区分 1× 自查与 2×/3× 高清交付', () => {
   const shotHelp = invoke(['shot', '--help']);
   assert.equal(shotHelp.exitCode, 0);
@@ -274,7 +286,7 @@ test('shot 与 export 的帮助明确区分 1× 自查与 2×/3× 高清交付',
   const exportHelp = invoke(['export', '--help']);
   assert.equal(exportHelp.exitCode, 0);
   assert.match(exportHelp.stdout, /2×\/3× 高清 PNG/);
-  assert.match(exportHelp.stdout, /--select 'figure'/);
+  assert.match(exportHelp.stdout, /--select 'figure'.*固定 desktop 2×/);
   assert.match(exportHelp.stdout, /--bare/);
 });
 

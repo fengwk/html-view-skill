@@ -257,7 +257,7 @@ Each tool chooses its own folder; the Agent Skills specification does not define
 - **An interrupted download installs nothing.** The script starts only once it has been read in full, so a dropped connection changes nothing.
 - **Manual clones work too.** Clone to the location above, then run the script to add the links.
 - **Native Windows** uses directory junctions instead of symbolic links. Whether each agent picks up a junction has not been tested on native Windows yet. WSL uses the `$HOME` of its Linux environment.
-- **If PowerShell blocks the script** only because it came from the internet under `RemoteSigned`, check it, run `Unblock-File -LiteralPath '.\install-html-view.ps1'`, then run it again. You don't need to change the system policy.
+- **If PowerShell blocks the script** only because it came from the internet under `RemoteSigned`, check it, run `Unblock-File -LiteralPath '.\scripts\install.ps1'`, then run it again. You don't need to change the system policy.
 
 <a id="cli"></a>
 
@@ -266,11 +266,13 @@ Each tool chooses its own folder; the Agent Skills specification does not define
 From the repository root, build a sample document and check it:
 
 ```sh
-node skills/html-view/scripts/htmlview doc build docs/showcase/examples/en/k8s-control-plane.md --type tech-spec --out k8s-control-plane.html
+node skills/html-view/scripts/htmlview doc build docs/showcase/examples/en/k8s-control-plane.md --type tech-spec --width 100% --out k8s-control-plane.html
 node skills/html-view/scripts/htmlview audit k8s-control-plane.html
 node skills/html-view/scripts/htmlview check k8s-control-plane.html --paper a3-portrait
 node skills/html-view/scripts/htmlview export k8s-control-plane.html --format pdf --paper a3-portrait --out k8s-control-plane.pdf
 ```
+
+Use `--width 100%` for chart-heavy documents. Long-form text defaults to `800px`. Only [explicit grids](skills/html-view/references/artifacts/doc.md#文档宽度与网格) place charts side by side. To change just the width, run `htmlview style <file> --width 90%`.
 
 `check` uses a real browser to test narrow screens, overflow inside charts and the printed page. PDF export stops when something would be clipped instead of shrinking charts or text. Try A4 landscape for wide charts and A3 portrait for tall ones; if it still doesn't fit, rearrange the content or attach the full SVG. Before sharing HTML, check the metadata in its source: documents may record the Markdown source path, and reports embed their sources and calculation evidence.
 

@@ -5,7 +5,7 @@ description: 生成、检查和导出离线单文件 HTML 文档、数据报表�
 
 # HTML View
 
-`node <skill-dir>/scripts/htmlview` 是跨平台命令入口；以下用 `htmlview` 简写。需 Node.js 22+；浏览器检查、截图、导出和独立图渲染还需 Chrome 或 Chromium。找不到浏览器时按 `error.next` 处理。
+`node <skill-dir>/scripts/htmlview` 是跨平台命令入口；以下用 `htmlview` 简写。需 Node.js 22+；浏览器检查、截图、导出和独立图渲染还需 Chrome、Chromium 或 Edge。找不到浏览器时按 `error.next` 处理。
 
 ## 主题
 
@@ -33,18 +33,22 @@ description: 生成、检查和导出离线单文件 HTML 文档、数据报表�
 | 便于阅读和批注的技术方案、报告、说明、纪要或一页纸 | 有 Markdown 用 `doc build`；直接编辑 HTML 用 `doc new` | 先读[文档流程](references/artifacts/doc.md)；手写 HTML 组件、加交叉引用或处理评论时读[文档组件](references/artifacts/doc-components.md) |
 | 要核对经营数字、口径和图表的报表或 Dashboard | 从上游汇总文件建数据包；`data validate` 后 `data build` | 先读[报表流程](references/artifacts/data.md)，改字段、指标、图或叙述时读[数据包](references/artifacts/data-package.md)；做 Dashboard 时读[看板设计](references/guides/dashboard.md) |
 | 展示屏幕、状态或交互流程的线框、高保真稿或原型 | `ui new` 后填每个屏幕，用真实控件取值 | 先读[界面稿流程](references/artifacts/ui.md)，选组件或写交互时读[组件索引](references/artifacts/ui-components.md)；定版式、配色或手写组件时读[界面设计](references/guides/ui-design.md)；画数据看板时读[看板设计](references/guides/dashboard.md) |
-| 单张 SVG 或离线图页 | 选下表图族，写声明，再 `viz render` | 数据图先读[声明通则](references/charts/common.md)，再读所选图族；结构图直接读对应图族 |
+| 单张 SVG 或离线图页 | 选下表图族，写声明，再 `viz render` | 数据图先读[声明通则](references/charts/common.md)，Mermaid 先读[语法通则](references/diagrams/mermaid.md)，再读所选图族 |
 | 读取、检查、截图或导出本地 HTML | 使用 `read`、`check`、`shot`、`export` 或 `embed` | 参数和检查结果见[显示与导出](references/guides/check-export.md) |
 
 - 素材不是现成的页面结构时，如零散笔记、会议记录、JSON、CSV、日志，或需要重排的 Markdown，写内容前读[从材料到页面](references/guides/from-source.md)。
 - HTML 产物为单个可离线打开的文件。手写时只改标题和 `<!-- htmlview:content -->` 与 `<!-- /htmlview:content -->` 之间的内容；两条标记各保留一次，布局、主题和运行脚本由 CLI 组装。
 - Markdown 构建的文档改 Markdown 源；数据报表改数据包，不直接改生成的文字、图或数字。没有来源的数据不得编造；演示数据要标明是虚构示例。
 - 覆盖已存在的独立成果，须确认目标后才用 `--force`；同源文档更新不需要 `--force`。
-- 未传 `--lang` 时，生成命令按标题和正文推断图号、目录、图例等外壳用语：英文词数至少是中日韩字数的两倍时用英文，否则用中文。其他语言或中英各半的内容显式传 `--lang`。
+- 未传 `--lang` 时，生成命令按标题和正文推断图号、目录、图例等外壳用语，忽略代码和链接。其他语言或中英各半的内容显式传 `--lang`。
+
+## 阅读文档的版面
+
+新建文档时按主要信息选择宽度：多图技术方案、架构设计、宽表分析用 `--width 100%` 铺满可用空间；以连续文字为主的文章、纪要用 `--width 800px`，偶尔插图不必加宽。用户指定的宽度优先，更新已有文档默认保留原宽度。需要并排对照时显式写[文档网格](references/artifacts/doc.md#文档宽度与网格)，相邻图表不会自动合并。
 
 ## 按读者要看什么选图
 
-默认使用静态图。数据图用 KChart JSON；结构关系用 Mermaid 或原生声明。先查[配置、样式、链接和诊断通则](references/diagrams/mermaid.md)，再查对应图型；KChart 不照搬 Mermaid 的外观。仅填写数据、语义和阅读意图，不写坐标、字号、颜色或绘图脚本。图内放不下可滚动，页面本身不应横向溢出。
+默认使用静态图。数据图用 KChart JSON；结构关系用 Mermaid 或原生声明。KChart 不照搬 Mermaid 的外观。仅填写数据、语义和阅读意图，不写坐标、字号、颜色或绘图脚本。图内放不下可滚动，页面本身不应横向溢出。
 
 | 读者问题 | 图型入口 | 按需阅读 |
 |---|---|---|
@@ -74,13 +78,14 @@ Markdown 用 `kchart`、`mermaid`、`layers`、`blocks`、`swimlane` 围栏；�
 
 | 要做什么 | 命令 |
 |---|---|
-| 文档起稿／从源生成 | `htmlview doc new plan.html --type plan --title '容量评估计划'` 或 `htmlview doc build spec.md --out spec.html --type tech-spec` |
+| 文档起稿／从源生成 | `htmlview doc new plan.html --type plan --title '容量评估计划'` 或 `htmlview doc build spec.md --out spec.html --type tech-spec --width 100%` |
 | 数据包和报表 | `htmlview data init example` → `htmlview data validate example/report.json` → `htmlview data build example/report.json --out report.html` |
 | 界面稿骨架 | `htmlview ui new prototype.html --title '申请处理' --device mobile --screens '列表,详情'` |
 | 静审、比较内容 | `htmlview audit file.html`；`htmlview diff old.html new.html` |
+| 变更阅读文档宽度 | `htmlview style spec.html --width 90%` 或 `htmlview style spec.html --width 1600px` |
 | 为文档或界面稿重新装入图模块 | `htmlview style file.html`（保留现有主题与内容） |
 | 显示检查与自查截图 | `htmlview check file.html`；`htmlview shot file.html [--select 'figure']`（1×，仅用于自查，不作交付图） |
-| 导出 PDF 或高清 PNG | `htmlview export file.html --format pdf`；整页长图 `htmlview export file.html --format png`；交付单图加 `--select 'figure'`（2×/3×），嵌入外部文档去内置图题与来源加 `--bare` |
+| 导出 PDF 或高清 PNG | `htmlview export file.html --format pdf`；整页长图 `htmlview export file.html --format png`（桌面 2×、手机 3×）；交付单图加 `--select 'figure'`（固定桌面 2×），嵌入外部文档去内置图题与来源加 `--bare` |
 | 读取正文、内嵌本地资源 | `htmlview read file.html [--outline 或 --section id]`；`htmlview embed file.html` |
 | 独立图、字段约束、主题色、手写图量字 | `htmlview viz render spec.json --out chart.svg`；`htmlview viz schema bar`；`htmlview viz palette`；`htmlview viz measure '订单服务' --size 13` |
 

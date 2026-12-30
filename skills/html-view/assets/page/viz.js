@@ -165,10 +165,12 @@
     const state = { figure, body, pre, prefix, width: 0, observer: null, detached: () => {}, pending: false, done: Promise.resolve() };
     const render = (force = false) => {
       state.pending = false;
+      if (state.disposed) return;
       const rect = body.getBoundingClientRect();
       if (!rect.width || !body.clientWidth) return;
       const config = configOf(doc);
       const width = innerWidth(body);
+      const inset = body.clientWidth - width;
       const media = mediaOf(doc);
       const screenScheme = doc.documentElement.dataset.scheme === 'dark' ? 'dark' : 'light';
       const scheme = media === 'print' ? (config.printScheme ?? screenScheme) : screenScheme;
@@ -176,6 +178,7 @@
       const themeId = themeOf(doc) ?? printTheme ?? config.themes?.[scheme] ?? doc.documentElement.dataset.theme;
       if (!force && width === state.width && themeId === state.theme && media === state.media && body.querySelector('svg')) return;
       state.done = Promise.resolve().then(() => {
+        if (state.disposed) return;
         const parsed = readSpec(pre, syntax);
         const theme = typeof K.theme === 'function' ? K.theme(themeId, { media }) : themeId;
         const renderOptions = { width, lang, theme, measure: measureFor(body), frame: false, prefix, assets: config.assets };
@@ -205,6 +208,10 @@
         svg.style.height = 'auto';
         svg.style.display = 'block';
         body.replaceChildren(svg);
+        // 仅当排图要求超过本次请求时才记录最小卡宽；普通 SVG 会随容器填满，不能拿它锁定列宽。
+        if (media === 'screen' && svgWidth > width && figure.parentElement?.matches('.grid[data-cols]')) {
+          figure.style.setProperty('--viz-min-width', `${Math.ceil(svgWidth + inset)}px`);
+        }
         body.style.overflowX = svgWidth > body.clientWidth ? 'auto' : '';
         centerAnchor(body, svg);
         figure.querySelector(':scope > .viz-error')?.remove();
@@ -235,7 +242,6 @@
     state.schedule = schedule;
     const Resize = doc.defaultView.ResizeObserver;
     if (typeof Resize === 'function') { state.observer = new Resize(schedule); state.observer.observe(body); }
-    render(true);
     return state;
   };
   const mount = (root = document) => {
@@ -245,6 +251,8 @@
     if (existing) return existing.dispose;
     const figures = [];
     for (const pre of host.querySelectorAll?.('pre[data-viz]:not([hidden])') || []) figures.push(mountSource(pre));
+    // 图组里的隐藏 pre 全部替换后才有最终列宽，避免按第一张图独占整行的宽度起排。
+    for (const state of figures) state.render(true);
     const states = new Set(figures);
     const mountedRoot = { root: host, doc, states, dispose: null };
     mounted.add(mountedRoot);
@@ -261,7 +269,12 @@
       mounted.delete(mountedRoot);
       mountedRoots.delete(host);
       attrObserver?.disconnect();
-      for (const state of states) { state.observer?.disconnect(); state.detached(); usedPrefixes.delete(state.prefix); }
+      for (const state of states) {
+        state.disposed = true;
+        state.observer?.disconnect();
+        state.detached();
+        usedPrefixes.delete(state.prefix);
+      }
       states.clear();
     };
     mountedRoots.set(host, mountedRoot);
