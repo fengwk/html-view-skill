@@ -75,7 +75,7 @@ function edgePath(edge, modelNodes, ctx, a) {
     }
   }
   const tip = `${edge.from} → ${edge.to}${edge.label ? `：${edge.label}` : ''}`;
-  return group(ctx, [titleNode(ctx, tip), path(ctx, d, attrs, { kind: 'edge', from: edge.from, to: edge.to, ...(edge.status ? { status: edge.status } : {}) })], { kind: 'edge-group' });
+  return group(ctx, [titleNode(ctx, tip), path(ctx, d, attrs, { kind: 'edge', ...(edge.id != null ? { edge: edge.id } : {}), from: edge.from, to: edge.to, ...(edge.status ? { status: edge.status } : {}) })], { kind: 'edge-group' });
 }
 
 function drawFlowShape(ctx, name, { x, y, w, h, direction }, common, a) {
@@ -204,7 +204,12 @@ function drawNode(ctx, item, n, a) {
   const iconSize = node.iconHeight ?? 16;
   const iconH = node.icon ? iconSize + 8 : 0;
   const aboveIcon = node.iconPosition === 't' && titleH > 0;
-  const top = glyph ? n.y + (n.h - titleH) / 2 : n.y + Math.max(10, (n.h - titleH - gap - descH - (collapsed ? 20 : 0) - iconH) / 2) + (aboveIcon ? 0 : iconH);
+  const glyphPos = glyph ? (n.glyphLabelPos ?? (n.glyphLabelLeft ? 'left' : 'right')) : null;
+  const top = glyph
+    ? (glyphPos === 'below' ? n.y + glyph.y + glyph.h + 6
+      : glyphPos === 'above' ? n.y + glyph.y - 6 - titleH
+      : (n.glyphLabelY ?? n.y + (n.h - titleH) / 2))
+    : n.y + Math.max(10, (n.h - titleH - gap - descH - (collapsed ? 20 : 0) - iconH) / 2) + (aboveIcon ? 0 : iconH);
   if (node.icon) {
     const cx = n.x + n.w / 2, cy = aboveIcon ? top + titleH + iconH / 2 : top - iconH / 2;
     const tile = { fill: a.surface, stroke: a[node.class] ?? a.line2, 'stroke-width': 1 };
@@ -212,13 +217,18 @@ function drawNode(ctx, item, n, a) {
     else if (['square', 'rounded'].includes(node.iconForm)) children.push(ctx.rect(cx - iconH / 2, cy - iconH / 2, iconH, iconH, { ...tile, rx: node.iconForm === 'rounded' ? 8 : 0 }));
     children.push(drawIcon(ctx, node.icon, cx, cy, a.fg3, iconSize));
   }
-  const textX = glyph ? n.x + glyph.x + (n.glyphLabelLeft ? -8 : glyph.w + 8) : n.x + n.w / 2;
+  const textX = glyph
+    ? (glyphPos === 'left' ? n.x + glyph.x - 8
+      : glyphPos === 'right' ? n.x + glyph.x + glyph.w + 8
+      : n.x + glyph.x + glyph.w / 2)
+    : n.x + n.w / 2;
+  const glyphAnchor = glyphPos === 'left' ? 'end' : glyphPos === 'right' ? 'start' : 'middle';
   if (collapsed) {
     const y = n.y + n.h - 20;
     children.push(path(ctx, `M${n.x} ${y} H${n.x + n.w}`, { fill: 'none', stroke: a.line2, 'stroke-dasharray': '4 3' }));
     for (const dx of [-5, 0, 5]) children.push(ctx.circle(n.x + n.w / 2 + dx, y + 10, 1.25, { fill: a.fg4 }));
   }
-  lines.forEach((line, i) => children.push(text(ctx, textX, top + i * 19 + 9.5, line, { anchor: glyph ? n.glyphLabelLeft ? 'end' : 'start' : 'middle', size: FONT.title.size, weight: node.kind === 'note' ? FONT.body.weight : FONT.title.weight, fill: a.fg1 }, { kind: 'node-label', id: node.id })));
+  lines.forEach((line, i) => children.push(text(ctx, textX, top + i * 19 + 9.5, line, { anchor: glyph ? glyphAnchor : 'middle', size: FONT.title.size, weight: node.kind === 'note' ? FONT.body.weight : FONT.title.weight, fill: a.fg1 }, { kind: 'node-label', id: node.id })));
   desc.forEach((line, i) => children.push(text(ctx, n.x + n.w / 2, top + titleH + gap + i * 17 + 8.5, line, { anchor: 'middle', size: FONT.body.size, fill: a.fg3 }, { kind: 'node-description', id: node.id })));
   return group(ctx, children, nodeMeta);
 }
@@ -250,7 +260,7 @@ function scene(geometry, ctx, info = {}) {
       const icon = modelEdges.get(edge.id)?.icon;
       if (icon) children.push(drawIcon(ctx, icon, r.x + 13, r.y + r.h / 2, a.fg3));
       edge.labelLines.forEach((line, i) => children.push(text(ctx, r.x + r.w / 2 + (icon ? 11 : 0), r.y + r.h / 2 + (i - (edge.labelLines.length - 1) / 2) * 16, line, { anchor: 'middle', size: 12, fill: a.fg3 }, { kind: 'edge-label' })));
-      edgeLabelLayer.push(group(ctx, children, { kind: 'edge-label-group', from: edge.from, to: edge.to }));
+      edgeLabelLayer.push(group(ctx, children, { kind: 'edge-label-group', ...(edge.id != null ? { edge: edge.id } : {}), from: edge.from, to: edge.to }));
     }
   }
   for (const n of geometry.nodes || []) {

@@ -1,10 +1,12 @@
 import { DIRECTIONS, FONT as BASE_FONT, fallbackMeasure, maxWidthOf, wrapText, warning } from './support.js';
-import { repairRoutes, placeGraphLabels, STRAIGHTEN_GAP, TRACK_GAP, TRACK_CLEAR } from './graph-route.js';
+import { repairRoutes, placeGraphLabels, edgeMarkerTris, triOverlap, crosses, PORT_CLEAR, STRAIGHTEN_GAP, TRACK_GAP, TRACK_CLEAR } from './graph-route.js';
 import { flowOutlineName, shapeSize, shapeOutline, shapeGlyphBox, outlinePort } from './shapes.js';
 
 const FONT = { ...BASE_FONT, frame: { size: 13, weight: 600 }, erHead: { size: 14, weight: 600 }, erAttr: { size: 13, weight: 400 }, erKey: { size: 12, weight: 400 } };
 const FRAME_PAD = 14;
 const MARGIN = 16;
+const SIDE_PORT_FRACTION = 0.4;
+const LOOP_EXT = 24;
 const markOf = cls => (cls === 'new' ? '+ ' : cls === 'info' ? '~ ' : cls === 'ok' ? '= ' : '');
 function labelBlock(item, rect) {
   const titleH = item.titleLines.length * 19;
@@ -202,9 +204,13 @@ function arrangeGraph(source, options, info, allowCompact = true, hints = null) 
   const flowConfig = Object.entries(info.config ?? {}).find(([key]) => key.toLowerCase() === 'flowchart')?.[1];
   const inheritDir = Object.entries(flowConfig ?? {}).some(([key, value]) => key.toLowerCase() === 'inheritdir' && value === true);
   const projected = new Map();
+  // A closed subgraph with a self-loop needs a proxy for the loop ports, even beside
+  // loose nodes. Keep its original rank direction when it would otherwise be inline.
+  const frameLoops = new Set(edges.filter(e => e.from === e.to && frames.has(e.from)).map(e => e.from));
   for (const frame of [...frames.values()].sort((a, b) => a.depth - b.depth || a.seq - b.seq)) {
     const wholeBlock = compact && !frame.parent;
-    if (hidden.has(frame.id) || (occupied.has(frame.id) && !(wholeBlock || frame.dir || inheritDir || frame.kind === 'composite' || frame.kind === 'divider' || childRegions.has(frame.id)))) continue;
+    const inline = occupied.has(frame.id) && !(wholeBlock || frame.dir || inheritDir || frame.kind === 'composite' || frame.kind === 'divider' || childRegions.has(frame.id));
+    if (hidden.has(frame.id) || (inline && !frameLoops.has(frame.id))) continue;
     const members = new Set(occupied.has(frame.id) ? all.filter(item => isMember(item, frame)).map(item => item.id) : []);
     const external = edges.some(edge => members.has(edge.from) !== members.has(edge.to));
     if (external && !wholeBlock) continue;
@@ -212,7 +218,7 @@ function arrangeGraph(source, options, info, allowCompact = true, hints = null) 
     const topLevel = item => item.parent === frame.id ? { ...item, parent: null } : item;
     const hinted = item => hints?.has(item.id) ? { ...item, orderSeq: hints.get(item.id) } : item;
     const inside = edges.filter(edge => members.has(edge.from) && members.has(edge.to));
-    const innerDirection = !external && frame.dir ? frame.dir : model.type === 'flowchart' && (inheritDir || external) ? model.direction : 'TB';
+    const innerDirection = !external && frame.dir ? frame.dir : model.type === 'flowchart' && (inheritDir || external || inline) ? model.direction : 'TB';
     const inner = arrangeGraph({ ...model, direction: innerDirection,
       nodes: nodes.filter(item => members.has(item.id)).map(topLevel).map(hinted),
       subgraphs: model.subgraphs.filter(item => members.has(item.id)).map(topLevel), edges: inside,
@@ -315,7 +321,7 @@ function arrangeGraph(source, options, info, allowCompact = true, hints = null) 
     })));
     outer.labels.push(...inner.labels.map(move));
     outer.edges.push(...inner.edges.map(edge => ({ ...edge, start: move(edge.start), end: move(edge.end), labelRect: move(edge.labelRect),
-      segments: edge.segments.map(({ p0, c1, c2, p1 }) => ({ p0: move(p0), c1: move(c1), c2: move(c2), p1: move(p1) })),
+      segments: edge.segments.map(seg => ({ ...seg, p0: move(seg.p0), c1: move(seg.c1), c2: move(seg.c2), p1: move(seg.p1) })),
     })));
   }
   for (const edge of outer.edges) {
@@ -334,6 +340,27 @@ function arrangeGraph(source, options, info, allowCompact = true, hints = null) 
       .map(({ frame, members }) => ({ id: frame.id, members: [...members] }));
   }
   return result;
+}
+
+// Plan the nested loops once, in TB coordinates. Rank packing and routing must
+// agree on both the outside edge of the last plate and the order of the ports.
+function planLoops(edges, isLR, measure) {
+  const loops = edges.map(edge => {
+    const labelLines = edge.label ? wrapText(edge.label, 120, FONT.label, measure) : edge.icon ? [''] : [];
+    const w = labelLines.length ? maxWidthOf(labelLines, FONT.label, measure) + 10 + (edge.icon ? 22 : 0) : 0;
+    const h = labelLines.length ? labelLines.length * 16 + 6 : 0;
+    return { edge, labelLines, labelW: isLR ? h : w, labelH: isLR ? w : h };
+  });
+  let right = 0, halfSpan = 0;
+  // Short labels inside, wide spans outside. Keep the original edge order for rendering.
+  for (const loop of [...loops].sort((a, b) => a.labelH - b.labelH)) {
+    const halfW = loop.labelW / 2;
+    loop.extent = Math.max(LOOP_EXT, halfW + 12, right + Math.max(TRACK_GAP, halfW + 8));
+    right = loop.extent + halfW;
+    halfSpan = Math.max(8, loop.labelH / 2 + 3, halfSpan ? halfSpan + TRACK_GAP : 0);
+    loop.halfSpan = halfSpan;
+  }
+  return { loops, right, halfSpan };
 }
 
 function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions } = {}, movedForks = null) {
@@ -454,17 +481,23 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
     if (node.block) ({ w: tw, h: th } = node.block);
     const loops = selfEdges.get(node.id) || [];
     let loopExtra = 0;
-    let loopLabels = [];
-    if (loops.length) {
-      const labelWidths = loops.map((edge) => (edge.label ? maxWidthOf(wrapText(edge.label, 120, FONT.label, measure), FONT.label, measure) : 0));
-      const maxLabel = Math.max(0, ...labelWidths);
-      loopExtra = 26 + maxLabel + Math.max(0, loops.length - 1) * 12;
-      loopLabels = loops.map((edge, index) => ({
-        edge,
-        width: labelWidths[index],
-        lines: edge.label ? wrapText(edge.label, 120, FONT.label, measure) : [],
-        index,
-      }));
+    let loopPlans = [];
+    if (loops.length && model.type === 'er') {
+      // ER uses its own curved loop renderer, not the orthogonal tracks.
+      const widths = loops.map(edge => edge.label ? maxWidthOf(wrapText(edge.label, 120, FONT.label, measure), FONT.label, measure) : 0);
+      loopExtra = 26 + Math.max(...widths) + (loops.length - 1) * TRACK_GAP;
+    } else if (loops.length) {
+      const plan = planLoops(loops, isLR, measure);
+      loopPlans = plan.loops;
+      loopExtra = plan.right;
+      // Multiple loops need two disjoint sets of ports, one on either side of
+      // the label stack. Never stretch a fixed glyph or a laid-out subgraph.
+      if (loops.length > 1 && !glyph && (!node.block || node.block.elastic) && !['start', 'end', 'choice', 'fork', 'join'].includes(node.kind)) {
+        const required = plan.halfSpan / SIDE_PORT_FRACTION;
+        if (isLR) tw = Math.max(tw, required);
+        else th = Math.max(th, required);
+        if (flowShape === 'circle' || flowShape === 'dbl-circ' || node.shape === 'circle') tw = th = Math.max(tw, th);
+      }
     }
     const cross = isLR ? th : tw;
     const flow = isLR ? tw : th;
@@ -477,13 +510,13 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
       tw,
       th,
       bw: cross + loopExtra,
-      bh: flow,
+      // A loop label may be wider than its node; keep the tracks between ranks clear of it.
+      bh: Math.max(flow, ...loopPlans.map(loop => loop.labelH)),
       offsetCross: loopExtra ? -loopExtra / 2 : 0,
       titleLines,
       descLines,
       er,
-      loopExtra,
-      loopLabels,
+      loopPlans,
       selfLoops: loops,
       parent: node.parent || null,
       cluster: null,
@@ -1142,6 +1175,8 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
         list.forEach((item, index) => {
           item.slotLeft = slotLeft;
           item.slotRight = slotRight;
+          item.frameOnLeft = Boolean(leftChild);
+          item.frameOnRight = Boolean(rightChild);
           item.centerX = x + item.bw / 2;
           if (index < list.length - 1) x += item.bw + hgap(item, list[index + 1]);
         });
@@ -1650,11 +1685,15 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
         for (let i = 1; i < order.length; i += 1) {
           const a = order[i - 1];
           const b = order[i];
-          const sep = a.item.bw / 2 + hgap(a.item, b.item) + b.item.bw / 2;
+          // Block positions are anchors, not centers of the padded boxes.
+          const gap = hgap(a.item, b.item);
+          const sep = a.item.bw / 2 - a.item.offsetCross + gap + b.item.bw / 2 + b.item.offsetCross;
           const key = `${blockIndex.get(a.block)}>${blockIndex.get(b.block)}`;
-          const prev = constraintMap.get(key);
-          if (!prev) constraintMap.set(key, { a: a.block, b: b.block, sep });
-          else prev.sep = Math.max(prev.sep, sep);
+          if (!constraintMap.has(key)) constraintMap.set(key, { a: a.block, b: b.block, sep: -Infinity, solid: -Infinity });
+          const constraint = constraintMap.get(key);
+          constraint.sep = Math.max(constraint.sep, sep);
+          // 小于 solid 时节点或标签会真正盖在一起；虚拟点只是一条线，不算。
+          if (a.item.kind !== 'dummy' && b.item.kind !== 'dummy') constraint.solid = Math.max(constraint.solid, sep - gap);
         }
       }
       const constraints = [...constraintMap.values()];
@@ -1667,10 +1706,11 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
         for (const item of block.items) {
           // 顶层成员的 slot 只是排版参考：块可以越出排版框（画布会跟着变宽），
           // 只有子图内成员必须留在框内，否则帧内边距会被破坏。
-          if (item.cluster && item.cluster !== root) {
-            min = Math.max(min, item.slotLeft + item.bw / 2 - (item.offsetCross || 0));
-            max = Math.min(max, item.slotRight - item.bw / 2 - (item.offsetCross || 0));
-          }
+          // 例外：自环向一侧外伸，对齐时不能让节点连同自环伸进相邻子图。
+          const owned = item.cluster && item.cluster !== root;
+          const looped = item.loopPlans?.length > 0;
+          if (owned || (looped && item.frameOnLeft)) min = Math.max(min, item.slotLeft + item.bw / 2 + item.offsetCross);
+          if (owned || (looped && item.frameOnRight)) max = Math.min(max, item.slotRight - item.bw / 2 + item.offsetCross);
           xs.push(anchorX(item));
         }
         if (min > max + 0.01) return null;
@@ -1726,18 +1766,13 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
         for (const c of alive) if (c.b === block) want = Math.max(want, pos.get(c.a) + c.sep);
         move(block, want);
       }
-      // 反向：被块边界夹回来的（子图内）块要把左侧一起收回来，否则会压到别人身上
-      for (let i = order.length - 1; i >= 0; i -= 1) {
-        const block = order[i];
-        const s = spans.get(block);
-        if (!s) continue;
-        const clamped = Math.max(s.min, Math.min(s.max, pos.get(block)));
-        if (clamped === pos.get(block)) continue;
-        pos.set(block, clamped);
-        for (const c of alive) {
-          if (c.b !== block) continue;
-          pos.set(c.a, Math.min(pos.get(c.a), clamped - c.sep));
-          move(c.a, pos.get(c.a));
+      // 反向：右侧的块被边界夹住推不动时，左侧的节点或标签会盖上去，要整串收回来。
+      // 仅仅间距不足时不收：那会拆掉已有的对齐，多出折弯。
+      if (alive.some((c) => pos.get(c.a) + c.solid > pos.get(c.b) + 0.01)) {
+        for (const block of order.reverse()) {
+          for (const c of alive) {
+            if (c.b === block && pos.get(c.a) + c.sep > pos.get(block) + 0.01) move(c.a, pos.get(block) - c.sep);
+          }
         }
       }
       for (const [block, s] of spans) {
@@ -1774,7 +1809,7 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
     // 子图边界与对齐块同时夹住时，压实可能无解。对齐只是美观优化，不能以节点重叠为代价。
     const overlaps = [...rankItems.values()].some((items) => {
       const reals = items.filter((item) => item.kind === 'real')
-        .map((item) => ({ x: item.centerX + (item.offsetCross || 0), w: isLR ? item.th : item.tw }))
+        .map((item) => ({ x: item.centerX, w: item.bw }))
         .sort((a, b) => a.x - b.x);
       return reals.some((item, index) => index > 0
         && item.x - reals[index - 1].x < (item.w + reals[index - 1].w) / 2 + 2);
@@ -1798,7 +1833,6 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
     const SIDE_STUB = 10;
     // 侧顶点短头缩短后的下限：再短就看不出是从侧顶点水平出线。
     const MIN_STUB = 4;
-    const LOOP_EXT = 24;
     const KAPPA = 0.5522847498;
 
     const isFlowSide = (side) => side === 'top' || side === 'bottom';
@@ -1996,7 +2030,10 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
     // insideForeignFrame may strip intermediate dummies when an unrelated subgraph covers a rank.
     const spansRealRank = (route) => route.tgtEnd.rankTop - route.srcEnd.rankBottom > 2
       || route.mids.some((item) => item.rank % 2 === 0);
-    const plainMids = (route) => (spansRealRank(route) ? route.mids.filter((item) => item.kind !== 'label') : []);
+    const isParallel = (route) => routes.some((other) => other !== route
+      && other.lowEnd.id === route.lowEnd.id && other.highEnd.id === route.highEnd.id);
+    const plainMids = (route) => (spansRealRank(route) || isParallel(route)
+      ? route.mids.filter((item) => item.kind !== 'label') : []);
     // 判断出口看的是“真正的下一站”：标签层紧贴菱形，不能拿标签的位置决定走顶点还是走侧顶点
     const adjacentX = (route, role) => {
       const mids = plainMids(route);
@@ -2269,6 +2306,8 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
               || route.srcEnd.side !== 'bottom' || route.tgtEnd.side !== 'top'
               || spansRealRank(route) || route.srcEnd.item.cluster !== route.tgtEnd.item.cluster
               || inRoutes.get(route.tgtEnd.item)?.length !== 1) return false;
+            if (isLR && route.tgtEnd.item.node?.label
+              && shapeGlyphBox(flowOutlineName(route.tgtEnd.item.node?.shape), 1, 1, direction)) return false;
             const tgtRect = tbRectOf(route.tgtEnd.item);
             // Never turn a route whose port zones already overlap (0-bend straight line) into a 1-bend elbow.
             if (Math.max(rect.x + 0.2 * rect.w, tgtRect.x + 0.2 * tgtRect.w)
@@ -2337,15 +2376,11 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
     // 自环：右侧两个端口，和回边端口一起排序分配（R9）
     const loops = [];
     for (const item of realItems) {
-      for (const edge of item.selfLoops || []) {
-        const loop = { item, edge, index: loops.length };
+      for (const plan of item.loopPlans) {
+        const { edge, halfSpan } = plan;
+        const loop = { item, ...plan };
         const rect = tbRectOf(item);
         const shape = shapeOf(item);
-        // 标签居中压在环的外侧竖边上，环的高度要容得下标签
-        loop.labelLines = edge.label ? wrapText(edge.label, 120, FONT.label, measure) : edge.icon ? [''] : [];
-        loop.labelW = loop.labelLines.length ? maxWidthOf(loop.labelLines, FONT.label, measure) + 10 + (edge.icon ? 22 : 0) : 0;
-        loop.labelH = loop.labelLines.length ? Math.max(18, loop.labelLines.length * 16 + 6) : 0;
-        const halfSpan = Math.max(8, (loop.labelH + 6) / 2);
         loop.upper = {
           loop, side: 'right', isFrame: false, rect, shape, id: item.id, want: -halfSpan, seq: edge.seq, order: 0,
         };
@@ -2371,14 +2406,46 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
       const side = list[0].side;
       const rect = list[0].rect;
       const flowSide = isFlowSide(side);
-      const len = flowSide ? rect.w : rect.h;
+      const shapeTag = list[0].end?.shape || list[0].shape || '';
+      const flowShape = shapeTag.startsWith('flow:') ? shapeTag.slice(5) : null;
+      const glyphBox = !list[0].isFrame && flowShape
+        ? shapeGlyphBox(flowShape, isLR ? rect.h : rect.w, isLR ? rect.w : rect.h, direction)
+        : null;
+      // Fixed-glyph shapes (e.g. fork, bolt) expand rect to reserve room for external labels,
+      // so allocate ports against the actual attachable glyph span rather than the padded box.
+      const len = glyphBox
+        ? (flowSide ? (isLR ? glyphBox.h : glyphBox.w) : (isLR ? glyphBox.w : glyphBox.h))
+        : (flowSide ? rect.w : rect.h);
       const margin = list[0].isFrame ? 12 : 0;
       // 端口只占边的中间一段：贴到角上时，相邻两条边的端口会撞在一起（#278 / #291）。
       // 菱形的上下边和左右边共享同一条斜边：当邻边也有多个端口（偏离顶点）时，把可用段收窄到
       // 各自的半斜边（≤0.20·len），留出 ≥20% 斜边间距，防止箭头在斜边中段相撞。
       const ownerItem = !list[0].isFrame ? (list[0].end?.item || list[0].loop?.item) : null;
       const diamond = isDiamondNode(ownerItem);
-      let half = Math.max(0, Math.min((flowSide ? 0.3 : 0.4) * len, len / 2 - margin));
+      const hasMarkOn = (req) => {
+        if (req.loop) {
+          const edge = req.loop.edge;
+          return req.order === 0
+            ? (edge.startMark ?? (edge.startArrow ? 'point' : 'none')) !== 'none'
+            : (edge.endMark ?? (edge.endArrow === false ? 'none' : 'point')) !== 'none';
+        }
+        if (!req.route || !req.end) return false;
+        const edge = req.route.le.edge;
+        if (req.end === req.route.tgtEnd) return (edge.endMark ?? (edge.endArrow === false ? 'none' : 'point')) !== 'none';
+        if (req.end === req.route.srcEnd) return (edge.startMark ?? (edge.startArrow ? 'point' : 'none')) !== 'none';
+        return false;
+      };
+      let half = Math.max(0, Math.min((flowSide ? 0.3 : SIDE_PORT_FRACTION) * len, len / 2 - margin));
+      // When a non-diamond node packs multiple edges on one face, widen the usable span up
+      // to 4px from the corners so arrowheads (>=9px) and exit stems (>4.05px) stay separated.
+      if (!diamond && !list[0].isFrame && list.length > 1) {
+        const marked = list.filter(hasMarkOn).length;
+        const wantStep = marked >= 2 ? 9 : 4.5;
+        if ((2 * half) / (list.length - 1) < wantStep) {
+          const edgePad = glyphBox ? Math.min(4, Math.max(1, len * 0.08)) : 4;
+          half = Math.max(half, Math.max(0, len / 2 - edgePad));
+        }
+      }
       const center = flowSide ? rect.x + rect.w / 2 : 0;
       let min = center - half;
       let max = center + half;
@@ -2399,7 +2466,8 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
       const spanMid = (min + max) / 2;
       const spanHalf = Math.max(0, (max - min) / 2);
       const n = list.length;
-      const gap = n > 1 ? Math.min(PORT_GAP, (max - min) / Math.max(1, n - 1)) : PORT_GAP;
+      const nestedLoops = side === 'right' && ownerItem?.loopPlans.length > 1;
+      const gap = n > 1 ? Math.min(nestedLoops ? TRACK_GAP : PORT_GAP, (max - min) / (n - 1)) : PORT_GAP;
       const items = list.map((request) => ({
         request,
         fixed: request.end && request.end.hardCross != null ? request.end.hardCross : null,
@@ -2574,6 +2642,13 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
             }
           }
         }
+      }
+      if (nestedLoops) {
+        // Crowded or shared sides can displace ports. Pair outside-in without
+        // moving any ordinary edge: outer start, inner start, inner end, outer end.
+        const ends = items.filter(item => item.request.loop);
+        const slots = ends.map(item => item.pos).sort((a, b) => a - b);
+        ends.sort((a, b) => a.want - b.want).forEach((item, i) => { item.pos = slots[i]; });
       }
       for (const item of items) {
         item.request.pos = item.pos;
@@ -2976,6 +3051,8 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 
     // 保留直线和后续可拉直的短折。分支各自落到单端口中点，不改变共享端的排序和间距。
     // 只处理相邻节点，不挪动跨层、侧顶点和框的车道。
+    const hasGlyphLabel = (end) => !end.isFrame && Boolean(end.item.node?.label)
+      && Boolean(shapeGlyphBox(flowOutlineName(end.item.node?.shape), 1, 1, direction));
     if (model.type === 'flowchart' && model.variant !== 'agentflow') {
       for (const route of routes) {
         const { srcEnd, tgtEnd, lanes } = route;
@@ -2985,7 +3062,7 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
         if (!isFlowSide(tgtEnd.side)) {
           if (srcEnd.item.cluster !== tgtEnd.item.cluster) continue;
           if (Math.abs(lanes[0] - lanes[1]) >= 0.01 || srcEnd.hardCross != null || srcEnd.item.node.block
-            || srcEnd.outward || endSlots.get(srcEnd).items.length !== 1) continue;
+            || srcEnd.outward || hasGlyphLabel(srcEnd) || endSlots.get(srcEnd).items.length !== 1) continue;
           const target = endCenterX(srcEnd);
           const stub = laneXOfEnd(tgtEnd);
           const outward = tgtEnd.side === 'right' ? target > stub : target < stub;
@@ -3005,7 +3082,7 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
           && ((c0 >= r1.x + 6 && c0 <= r1.x + r1.w - 6) || (c1 >= r0.x + 6 && c1 <= r0.x + r0.w - 6));
         if (canStraighten) continue;
         for (const [i, end] of [srcEnd, tgtEnd].entries()) {
-          if (end.hardCross != null || end.item.node.block || end.outward) continue;
+          if (end.hardCross != null || end.item.node.block || end.outward || hasGlyphLabel(end)) continue;
           if (endSlots.get(end).items.length !== 1) continue;
           const target = endCenterX(end);
           // 不为居中引入微折、反向横移或撞上同层间其它竖线。
@@ -3044,7 +3121,7 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
         lowerGapTargets.add(route.tgtEnd.item);
       }
     }
-    const wantsLowerGap = new Set();
+    const lowered = new Set();
     for (const route of routes) {
       if (route.kind !== 'forward' || route.lanes.length !== 2 || route.srcEnd.isFrame || route.tgtEnd.isFrame
         || Math.abs(route.lanes[1] - route.lanes[0]) < 0.01
@@ -3052,27 +3129,35 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
       const inCount = inRoutes.get(route.tgtEnd.item)?.length || 0;
       const outCount = outRoutes.get(route.srcEnd.item)?.length || 0;
       if (inCount > outCount || (inCount > 1 && outCount <= inCount && lowerGapTargets.has(route.tgtEnd.item))) {
-        wantsLowerGap.add(route);
+        lowered.add(route);
       }
     }
-    // Do not split sibling outgoing branches of the same source across upper and lower gaps when
-    // doing so would make the upper sibling's track cross the lowered route's vertical drop (or vice versa).
-    const lowersTrack = (route) => {
-      if (!wantsLowerGap.has(route)) return false;
-      const [x0, x1] = route.lanes;
-      const rLo = Math.min(x0, x1), rHi = Math.max(x0, x1);
-      const siblings = outRoutes.get(route.srcEnd.item) || [];
-      for (const other of siblings) {
-        if (other === route || wantsLowerGap.has(other) || other.lanes.length < 2) continue;
-        if (Math.abs(other.lanes[1] - other.lanes[0]) < 0.01) continue;
-        if (gapBelow(other, other.stops[0]) !== route.srcEnd.rankBottom) continue;
-        const oLo = Math.min(other.lanes[0], other.lanes[1]), oHi = Math.max(other.lanes[0], other.lanes[1]);
-        if ((x0 > oLo + 0.01 && x0 < oHi - 0.01) || (other.lanes[1] > rLo + 0.01 && other.lanes[1] < rHi - 0.01)) {
-          return false;
+    // Monotonic fixed-point convergence per source: repeatedly evict any lowered route that would
+    // cross a sibling staying in the upper gap (including siblings evicted in earlier iterations).
+    let lowerPruned = true;
+    while (lowerPruned) {
+      lowerPruned = false;
+      for (const route of [...lowered]) {
+        const [x0, x1] = route.lanes;
+        const rLo = Math.min(x0, x1), rHi = Math.max(x0, x1);
+        const siblings = outRoutes.get(route.srcEnd.item) || [];
+        let conflict = false;
+        for (const other of siblings) {
+          if (other === route || lowered.has(other) || other.lanes.length < 2) continue;
+          if (Math.abs(other.lanes[1] - other.lanes[0]) < 0.01) continue;
+          if (gapBelow(other, other.stops[0]) !== route.srcEnd.rankBottom) continue;
+          const oLo = Math.min(other.lanes[0], other.lanes[1]), oHi = Math.max(other.lanes[0], other.lanes[1]);
+          if ((x0 > oLo + 0.01 && x0 < oHi - 0.01) || (other.lanes[1] > rLo + 0.01 && other.lanes[1] < rHi - 0.01)) {
+            conflict = true;
+            break;
+          }
+        }
+        if (conflict) {
+          lowered.delete(route);
+          lowerPruned = true;
         }
       }
-      return true;
-    };
+    }
     for (const route of routes) {
       route.tracks = [];
       if (route.kind === 'forward') {
@@ -3084,7 +3169,7 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
           let gap = gapBelow(route, route.stops[i]);
           // Group adjacent-rank fan-in tracks into the lower gap above the shared target so
           // orderTracks can nest unlabelled and labelled arrivals together without crossings.
-          if (i === 0 && lowersTrack(route)) gap = route.tgtEnd.rankTop - 1;
+          if (i === 0 && lowered.has(route)) gap = route.tgtEnd.rankTop - 1;
           route.tracks.push(trackAt(gap, route, i));
         }
       } else {
@@ -3319,13 +3404,19 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
       if (stop.mid) return stop.mid.cy;
       return null;
     };
-    /** 最后一道保险：端口被边框限制后与车道错开时插拐点，保证不出现斜线 */
-    const axisAlign = (points) => {
+    /** 最后一道保险：端口被边框限制后与车道错开时插拐点，保证不出现斜线也不沿目标顶边切向贴边 */
+    const axisAlign = (points, flowEnd = false) => {
       const out = [];
-      for (const point of points) {
+      for (let i = 0; i < points.length; i += 1) {
+        const point = points[i];
         const last = out[out.length - 1];
         if (last && Math.abs(last.x - point.x) > 0.01 && Math.abs(last.y - point.y) > 0.01) {
-          out.push({ x: last.x, y: point.y });
+          if (i === points.length - 1 && flowEnd) {
+            const midY = (last.y + point.y) / 2;
+            out.push({ x: last.x, y: midY }, { x: point.x, y: midY });
+          } else {
+            out.push({ x: last.x, y: point.y });
+          }
         }
         out.push(point);
       }
@@ -3363,7 +3454,7 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
         end.x = cursor;
       }
       pts.push(end);
-      return simplifyPoints(axisAlign(pts));
+      return simplifyPoints(axisAlign(pts, isFlowSide(route.tgtEnd.side)));
     };
     const tbTitleRect = (cluster) => {
       const vr = cluster.visualRect;
@@ -3398,20 +3489,39 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
       build: () => {
         for (const route of routes) route.points = pathOf(route);
 
-        // 自环：右侧闭合矩形，伸出 ≥24px；标签压在外侧竖边上（R8/R9）
+        // 自环沿预留的轨道嵌套；标签压在外侧边上（R8/R9）。
         const loopResults = loops.map((loop) => {
           const rect = tbRectOf(loop.item);
           const shape = shapeOf(loop.item);
-          const upper = borderPort(rect, shape, 'right', loop.upper.pos ?? -8);
-          const lower = borderPort(rect, shape, 'right', loop.lower.pos ?? 8);
-          const ext = Math.max(LOOP_EXT, loop.labelW / 2 + 12);
-          const outerX = Math.max(rect.x + rect.w + ext, upper.x + ext, lower.x + ext);
-          const points = simplifyPoints([
-            upper,
-            { x: outerX, y: upper.y },
-            { x: outerX, y: lower.y },
-            lower,
-          ]);
+          const outerX = rect.x + rect.w + loop.extent;
+          const pathAt = (from, to) => {
+            const a = borderPort(rect, shape, 'right', from);
+            const b = borderPort(rect, shape, 'right', to);
+            return simplifyPoints([a, { x: outerX, y: a.y }, { x: outerX, y: b.y }, b]);
+          };
+          let points = pathAt(loop.upper.pos, loop.lower.pos);
+          // On a curved outline a wide loop can reach the ports of an adjacent face.
+          // Narrow a lone loop just enough to clear those edges and their arrowheads; if
+          // there is no room, route repair moves the ordinary edge instead.
+          if (loop.item.loopPlans.length === 1) {
+            const near = routes.filter((route) => [route.srcEnd, route.tgtEnd].some((end) => end.item === loop.item && !end.isFrame));
+            const markers = near.flatMap((route) => edgeMarkerTris(route.le.edge, segmentsOf(route.points, [])));
+            const tips = near.flatMap((route) => [route.points[0], route.points.at(-1)]);
+            const legs = (path) => runsOf(path).map(({ a, b }) => ({ p0: a, p1: b }));
+            const nearLegs = near.flatMap((route) => legs(route.points));
+            const clashes = (path) => legs(path).some((leg) => nearLegs.some((other) => crosses(leg, other)))
+              || edgeMarkerTris(loop.edge, segmentsOf(path, [])).some((tri) => markers.some((other) => triOverlap(tri, other)));
+            if (clashes(points)) {
+              const mid = (loop.upper.pos + loop.lower.pos) / 2;
+              for (let half = (loop.lower.pos - loop.upper.pos) / 2 - 2; half >= 8; half -= 2) {
+                const path = pathAt(mid - half, mid + half);
+                if (clashes(path) || [path[0], path.at(-1)].some((p) => tips.some((tip) => Math.hypot(p.x - tip.x, p.y - tip.y) < PORT_CLEAR))) continue;
+                points = path;
+                break;
+              }
+            }
+          }
+          const upper = points[0], lower = points.at(-1);
           const lines = loop.labelLines;
           let labelRect = null;
           if (lines.length) {
@@ -3493,8 +3603,35 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
           const title = tbTitleRect(cluster);
           if (title) titleRects.push(title);
         }
+        const markerFootprints = (route) => {
+          const edge = route.le.edge;
+          const pts = route.points;
+          if (!pts || pts.length < 2) return [];
+          const boxes = [];
+          const pushEnd = (isEnd) => {
+            const has = isEnd
+              ? (edge.endMark ?? (edge.endArrow === false ? 'none' : 'point')) !== 'none'
+              : (edge.startMark ?? (edge.startArrow ? 'point' : 'none')) !== 'none';
+            if (!has) return;
+            const tip = isEnd ? pts[pts.length - 1] : pts[0];
+            const nbr = isEnd ? pts[pts.length - 2] : pts[1];
+            const len = Math.hypot(nbr.x - tip.x, nbr.y - tip.y);
+            if (len < 0.01) return;
+            const u = (nbr.x - tip.x) / len, v = (nbr.y - tip.y) / len;
+            const ex = tip.x + 8 * u, ey = tip.y + 8 * v;
+            const padX = 4 * Math.abs(v) + 1.5, padY = 4 * Math.abs(u) + 1.5;
+            const x0 = Math.min(tip.x, ex) - padX, x1 = Math.max(tip.x, ex) + padX;
+            const y0 = Math.min(tip.y, ey) - padY, y1 = Math.max(tip.y, ey) + padY;
+            boxes.push({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+          };
+          pushEnd(false);
+          pushEnd(true);
+          return boxes;
+        };
+        const routeMarkers = new Map(routes.map((route) => [route, markerFootprints(route)]));
         const fits = (item, route, rect) => {
           for (const node of realItems) if (boxesOverlap(rect, tbRectOf(node), 2)) return false;
+          for (const mb of routeMarkers.get(route) || []) if (boxesOverlap(rect, mb, 0)) return false;
           for (const [other, otherRect] of labelRects) {
             if (other !== item && boxesOverlap(rect, otherRect, 3)) return false;
           }
@@ -3706,6 +3843,35 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
     const maxParallel = Math.max(...counts.values());
     if (maxParallel <= 3) continue;
     gapExtra.set(r, Math.max(gapExtra.get(r) || 0, (maxParallel - 3) * 24));
+  }
+  // When a labelled back-edge shares an odd label rank with a labelled forward edge whose
+  // horizontal plate span overlaps the back-edge channel label, reserve vertical room so both
+  // labels can stack cleanly without restoring phantom tracks on unlabelled retry loops.
+  if (ortho) {
+    const fwdLabelsByRank = new Map();
+    for (const route of ortho.routes) {
+      if (route.kind !== 'forward') continue;
+      for (const mid of route.mids) {
+        if (mid.kind !== 'label') continue;
+        if (!fwdLabelsByRank.has(mid.rank)) fwdLabelsByRank.set(mid.rank, []);
+        fwdLabelsByRank.get(mid.rank).push(mid);
+      }
+    }
+    for (const route of ortho.routes) {
+      if (route.kind !== 'back') continue;
+      for (const mid of route.mids) {
+        if (mid.kind !== 'label') continue;
+        const peers = fwdLabelsByRank.get(mid.rank);
+        if (!peers?.length) continue;
+        const bLo = route.channelX - mid.bw / 2 - 4, bHi = route.channelX + mid.bw / 2 + 4;
+        const hitsPeer = peers.some((p) => p.centerX - p.bw / 2 < bHi && p.centerX + p.bw / 2 > bLo);
+        if (!hitsPeer) continue;
+        const add = Math.ceil((mid.bh + 14) / 2);
+        for (const g of [mid.rank - 1, mid.rank]) {
+          if (g >= 0 && g < maxRank) gapExtra.set(g, Math.max(gapExtra.get(g) || 0, add));
+        }
+      }
+    }
   }
   const y = new Map([[0, 0]]);
   for (let r = 1; r <= maxRank; r += 1) {

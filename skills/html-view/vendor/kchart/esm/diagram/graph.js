@@ -126,6 +126,7 @@ function edgePath(edge, modelNodes, ctx, a) {
 	}
 	return group(ctx, [titleNode(ctx, `${edge.from} → ${edge.to}${edge.label ? `：${edge.label}` : ""}`), path(ctx, d, attrs, {
 		kind: "edge",
+		...edge.id != null ? { edge: edge.id } : {},
 		from: edge.from,
 		to: edge.to,
 		...edge.status ? { status: edge.status } : {}
@@ -393,7 +394,8 @@ function drawNode(ctx, item, n, a) {
 	const iconSize = node.iconHeight ?? 16;
 	const iconH = node.icon ? iconSize + 8 : 0;
 	const aboveIcon = node.iconPosition === "t" && titleH > 0;
-	const top = glyph ? n.y + (n.h - titleH) / 2 : n.y + Math.max(10, (n.h - titleH - gap - descH - (collapsed ? 20 : 0) - iconH) / 2) + (aboveIcon ? 0 : iconH);
+	const glyphPos = glyph ? n.glyphLabelPos ?? (n.glyphLabelLeft ? "left" : "right") : null;
+	const top = glyph ? glyphPos === "below" ? n.y + glyph.y + glyph.h + 6 : glyphPos === "above" ? n.y + glyph.y - 6 - titleH : n.glyphLabelY ?? n.y + (n.h - titleH) / 2 : n.y + Math.max(10, (n.h - titleH - gap - descH - (collapsed ? 20 : 0) - iconH) / 2) + (aboveIcon ? 0 : iconH);
 	if (node.icon) {
 		const cx = n.x + n.w / 2, cy = aboveIcon ? top + titleH + iconH / 2 : top - iconH / 2;
 		const tile = {
@@ -408,7 +410,8 @@ function drawNode(ctx, item, n, a) {
 		}));
 		children.push(drawIcon(ctx, node.icon, cx, cy, a.fg3, iconSize));
 	}
-	const textX = glyph ? n.x + glyph.x + (n.glyphLabelLeft ? -8 : glyph.w + 8) : n.x + n.w / 2;
+	const textX = glyph ? glyphPos === "left" ? n.x + glyph.x - 8 : glyphPos === "right" ? n.x + glyph.x + glyph.w + 8 : n.x + glyph.x + glyph.w / 2 : n.x + n.w / 2;
+	const glyphAnchor = glyphPos === "left" ? "end" : glyphPos === "right" ? "start" : "middle";
 	if (collapsed) {
 		const y = n.y + n.h - 20;
 		children.push(path(ctx, `M${n.x} ${y} H${n.x + n.w}`, {
@@ -423,7 +426,7 @@ function drawNode(ctx, item, n, a) {
 		]) children.push(ctx.circle(n.x + n.w / 2 + dx, y + 10, 1.25, { fill: a.fg4 }));
 	}
 	lines.forEach((line, i) => children.push(text(ctx, textX, top + i * 19 + 9.5, line, {
-		anchor: glyph ? n.glyphLabelLeft ? "end" : "start" : "middle",
+		anchor: glyph ? glyphAnchor : "middle",
 		size: FONT.title.size,
 		weight: node.kind === "note" ? FONT.body.weight : FONT.title.weight,
 		fill: a.fg1
@@ -513,6 +516,7 @@ function scene(geometry, ctx, info = {}) {
 			}, { kind: "edge-label" })));
 			edgeLabelLayer.push(group(ctx, children, {
 				kind: "edge-label-group",
+				...edge.id != null ? { edge: edge.id } : {},
 				from: edge.from,
 				to: edge.to
 			}));

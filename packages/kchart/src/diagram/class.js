@@ -786,7 +786,7 @@ export function layoutCards(model, { ctx, width, lang, measure = (s, f) => ctx.m
     const h = Math.max(40, 20 + lines.length * 19 + (rowCount ? 5 + rowCount * 17 : 0)
       + sections.reduce((sum, rows, i) => sum + sectionGap(rows, i, sections), 0));
     return { id: card.id, seq, label, parent: card.parent,
-      ...(card.hidden ? { kind: 'start' } : { block: { w, h } }) };
+      ...(card.hidden ? { kind: 'start' } : { block: { w, h, elastic: true } }) };
   });
   const graph = layoutGraph({ type: 'flowchart', direction, nodes,
     subgraphs: frames.map((frame, seq) => ({ ...frame, seq, title: frameHead.get(frame.id).slots.join('\n') })),

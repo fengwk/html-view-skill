@@ -570,7 +570,7 @@ function place(grid, x, y, width, nodes, frames, corridors, parent, outline) {
 		y += row.h + gap;
 	}
 }
-function widenCorridors(corridors, routes, relations, nodes, spacing) {
+function widenCorridors(corridors, routes, relations, nodes, spacing, failedIds = []) {
 	let changed = false;
 	for (const { group, axis, index, start, size, lo, hi, inset } of corridors) {
 		const along = axis === "x" ? "y" : "x", span = axis === "x" ? "w" : "h", end = start + size;
@@ -607,6 +607,26 @@ function widenCorridors(corridors, routes, relations, nodes, spacing) {
 		if (inset) gaps.inset[index] = Math.ceil(required);
 		else gaps[axis].set(index, Math.ceil(required));
 		changed = true;
+	}
+	if (!changed && failedIds.length) {
+		const failedSet = new Set(failedIds);
+		const failedRels = relations.filter((rel) => failedSet.has(rel.id));
+		for (const { group, axis, index, start, size, lo, hi, inset } of corridors) {
+			const along = axis === "x" ? "y" : "x", span = axis === "x" ? "w" : "h", crossSpan = axis === "x" ? "h" : "w";
+			if (!failedRels.some(({ from, to }) => {
+				const a = nodes.get(from), b = nodes.get(to);
+				if (!a || !b) return false;
+				const minA = Math.min(a[axis], b[axis]), maxA = Math.max(a[axis] + a[span], b[axis] + b[span]);
+				const minB = Math.min(a[along], b[along]), maxB = Math.max(a[along] + a[crossSpan], b[along] + b[crossSpan]);
+				return start + size >= minA - 1 && start <= maxA + 1 && hi >= minB - 1 && lo <= maxB + 1;
+			})) continue;
+			const gaps = spacing.get(group) ?? newGaps();
+			spacing.set(group, gaps);
+			const next = Math.ceil(Math.max(size + 12, 28));
+			if (inset) gaps.inset[index] = Math.max(gaps.inset[index] ?? 0, next);
+			else gaps[axis].set(index, Math.max(gaps[axis].get(index) ?? 0, next));
+			changed = true;
+		}
 	}
 	return changed;
 }
@@ -773,7 +793,7 @@ function layout(model, { width, lang, measure }, info) {
 		...labels[id] ? { label: labels[id] } : {}
 	}]);
 	let nodes, frames, leaves, naturalWidth, height, routed;
-	for (let pass = 0; pass < 3; pass++) {
+	for (let pass = 0; pass < 4; pass++) {
 		const plan = grid(model.root, measure, pad, spacing), corridors = [];
 		nodes = /* @__PURE__ */ new Map();
 		frames = [];
@@ -781,7 +801,7 @@ function layout(model, { width, lang, measure }, info) {
 		leaves = [...nodes.values()].filter((box) => !box.inner);
 		naturalWidth = plan.w + 48;
 		height = plan.h + 48;
-		routed = routeBoard({
+		const boardArgs = {
 			width: naturalWidth,
 			height,
 			nodes: leaves,
@@ -790,8 +810,13 @@ function layout(model, { width, lang, measure }, info) {
 				titleRect: titleRect(frame, frame.title)
 			})),
 			edges: relations
-		});
-		if (pass === 2 || !widenCorridors(corridors, routed.edges, relations, nodes, spacing)) break;
+		};
+		routed = routeBoard(boardArgs);
+		const demand = routed.failed.length && pass < 3 ? routeBoard({
+			...boardArgs,
+			provisional: true
+		}) : routed;
+		if (pass === 3 || !widenCorridors(corridors, demand.edges, relations, nodes, spacing, routed.failed)) break;
 	}
 	const routes = new Map(routed.edges.map((route) => [route.id, route]));
 	model.edges.forEach((edge, id) => {

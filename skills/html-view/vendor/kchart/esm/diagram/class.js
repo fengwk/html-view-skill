@@ -855,7 +855,8 @@ function layoutCards(model, { ctx, width, lang, measure = (s, f) => ctx.measure(
 			parent: card.parent,
 			...card.hidden ? { kind: "start" } : { block: {
 				w,
-				h
+				h,
+				elastic: true
 			} }
 		};
 	});

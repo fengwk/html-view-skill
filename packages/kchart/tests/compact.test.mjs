@@ -99,15 +99,13 @@ test('one sample of every Mermaid kind is cropped on both axes without losing te
   }
 });
 
-test('compact corpus text stays within the embedding type scale', () => {
+test.each([1800, 390])('compact corpus text stays within the embedding type scale at %i px', width => {
   // Whole-corpus coverage catches families bypassing context text helpers, including configured fonts.
   const records = JSON.parse(readFileSync(new URL('./conformance/mermaid-12.3.0.json', import.meta.url), 'utf8'));
   for (const { id, source, mermaid } of records) {
     if (mermaid !== 'valid') continue;
-    for (const width of [1800, 390]) {
-      const { svg } = diagram(source, { ...options, width });
-      assert.ok(svg, id);
-      for (const [, size] of svg.matchAll(/font-size="([^"]+)"/g)) assert.ok(+size >= 12 && +size <= 14, `${id}: ${size}px`);
-    }
+    const { svg } = diagram(source, { ...options, width });
+    assert.ok(svg, id);
+    for (const [, size] of svg.matchAll(/font-size="([^"]+)"/g)) assert.ok(+size >= 12 && +size <= 14, `${id}: ${size}px`);
   }
 });

@@ -11,7 +11,7 @@ const BLOCKER = '\u0000blocker';
 //   blockers: [{ x, y, w, h }]                          notes, legends: obstacles only
 //   edges:    [{ id, from, to, label?: { w, h } }]      from / to name a node or a frame
 // Returns { edges: [{ id, points, labelRect? }], failed: [id] }; points run outline to outline.
-export function routeBoard({ width, height, nodes, frames, blockers = [], edges }) {
+export function routeBoard({ width, height, nodes, frames, blockers = [], edges, provisional = false }) {
   const boxes = new Map([...nodes, ...frames].map(box => [box.id, box]));
   const routed = edges.map(edge => {
     const a = center(boxes.get(edge.from)), b = center(boxes.get(edge.to));
@@ -26,7 +26,7 @@ export function routeBoard({ width, height, nodes, frames, blockers = [], edges 
     frames: frames.map(frame => ({ ...frame })),
   };
   // A redirect makes the router replace every route instead of repairing a drawn one.
-  repairRoutes(geometry, new Map(routed.map(edge => [edge.id, { from: edge.from, to: edge.to }])), { board: true });
+  repairRoutes(geometry, new Map(routed.map(edge => [edge.id, { from: edge.from, to: edge.to }])), { board: true, provisional });
   const failed = routed.filter(edge => edge.segments === edge.initial).map(edge => edge.id);
   return {
     failed,

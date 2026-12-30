@@ -357,7 +357,7 @@ function place(grid, x, y, width, nodes, frames, corridors, parent, outline) {
 }
 
 // Reserve room for simultaneous parallel runs and for any plate centred in the gutter.
-function widenCorridors(corridors, routes, relations, nodes, spacing) {
+function widenCorridors(corridors, routes, relations, nodes, spacing, failedIds = []) {
   let changed = false;
   for (const { group, axis, index, start, size, lo, hi, inset } of corridors) {
     const along = axis === 'x' ? 'y' : 'x', span = axis === 'x' ? 'w' : 'h', end = start + size;
@@ -398,6 +398,29 @@ function widenCorridors(corridors, routes, relations, nodes, spacing) {
     if (inset) gaps.inset[index] = Math.ceil(required);
     else gaps[axis].set(index, Math.ceil(required));
     changed = true;
+  }
+  // If any relation still had no clear route and no routed tracks triggered widening, expand
+  // corridors spanning between or beside the failed relation's endpoints so the next pass can fit it.
+  if (!changed && failedIds.length) {
+    const failedSet = new Set(failedIds);
+    const failedRels = relations.filter(rel => failedSet.has(rel.id));
+    for (const { group, axis, index, start, size, lo, hi, inset } of corridors) {
+      const along = axis === 'x' ? 'y' : 'x', span = axis === 'x' ? 'w' : 'h', crossSpan = axis === 'x' ? 'h' : 'w';
+      const touches = failedRels.some(({ from, to }) => {
+        const a = nodes.get(from), b = nodes.get(to);
+        if (!a || !b) return false;
+        const minA = Math.min(a[axis], b[axis]), maxA = Math.max(a[axis] + a[span], b[axis] + b[span]);
+        const minB = Math.min(a[along], b[along]), maxB = Math.max(a[along] + a[crossSpan], b[along] + b[crossSpan]);
+        return start + size >= minA - 1 && start <= maxA + 1 && hi >= minB - 1 && lo <= maxB + 1;
+      });
+      if (!touches) continue;
+      const gaps = spacing.get(group) ?? newGaps();
+      spacing.set(group, gaps);
+      const next = Math.ceil(Math.max(size + TRACK_GAP, 2 * TRACK_CLEAR + TRACK_GAP));
+      if (inset) gaps.inset[index] = Math.max(gaps.inset[index] ?? 0, next);
+      else gaps[axis].set(index, Math.max(gaps[axis].get(index) ?? 0, next));
+      changed = true;
+    }
   }
   return changed;
 }
@@ -470,19 +493,23 @@ function layout(model, { width, lang, measure }, info) {
   const labels = model.edges.map(edge => measureLabel(edge.label, measure, edge.icon));
   const relations = model.edges.flatMap((edge, id) => edge.from === edge.to ? [] : [{ id, from: edge.from, to: edge.to, ...(labels[id] ? { label: labels[id] } : {}) }]);
   let nodes, frames, leaves, naturalWidth, height, routed;
-  for (let pass = 0; pass < 3; pass++) {
+  for (let pass = 0; pass < 4; pass++) {
     const plan = grid(model.root, measure, pad, spacing), corridors = [];
     nodes = new Map(); frames = [];
     place(plan, MARGIN, MARGIN, plan.w, nodes, frames, corridors);
     leaves = [...nodes.values()].filter(box => !box.inner);
     naturalWidth = plan.w + 2 * MARGIN; height = plan.h + 2 * MARGIN;
-    routed = routeBoard({
+    const boardArgs = {
       width: naturalWidth, height,
       nodes: leaves,
       frames: frames.map(frame => ({ ...frame, titleRect: titleRect(frame, frame.title) })),
       edges: relations,
-    });
-    if (pass === 2 || !widenCorridors(corridors, routed.edges, relations, nodes, spacing)) break;
+    };
+    routed = routeBoard(boardArgs);
+    // When strict clearance cannot pack all edges into initial 20px corridors, probe demand
+    // provisionally so shared corridors widen to full TRACK_GAP before the final strict pass.
+    const demand = routed.failed.length && pass < 3 ? routeBoard({ ...boardArgs, provisional: true }) : routed;
+    if (pass === 3 || !widenCorridors(corridors, demand.edges, relations, nodes, spacing, routed.failed)) break;
   }
   const routes = new Map(routed.edges.map(route => [route.id, route]));
   model.edges.forEach((edge, id) => {

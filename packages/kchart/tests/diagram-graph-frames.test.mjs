@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { parseGraph } from '../src/diagram/graph-parse.js';
 import { layoutGraph } from '../src/diagram/graph-layout.js';
 
-const parse = (body, kind = 'flowchart') => parseGraph(body, { kind, header: kind, lang: 'en' });
+const parse = (body, kind = 'flowchart', header = kind) => parseGraph(body, { kind, header, lang: 'en' });
+const touch = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 
 // Closed groups use their local direction; an edge to an internal member makes the group inherit.
 test('applies inner direction only across closed frame boundaries', () => {
@@ -55,4 +56,32 @@ test('packs concurrent states into non-overlapping regions', () => {
   assert.equal(regions.length, 2);
   const [a, b] = regions;
   assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y);
+});
+
+// Aligning a chain that leaves a group and comes back must not pull a node with a self-loop into
+// the frame, where it would read as a member.
+test('a node with a self-loop is never drawn over a frame it does not belong to', () => {
+  const bodies = [
+    'subgraph G\nA\nB\nend\nA --> C\nC --> B\nC -->|retry| C',
+    'subgraph G\nA\nB\nend\nA --> C\nC --> B\nC --> C\nC -->|cancel operation| C',
+    'subgraph G\nsubgraph H\nA\nend\nB\nend\nC --> B\nC -->|retry| C',
+    'subgraph G\nA\nB\nend\nsubgraph H\nD\nend\nA --> C\nC --> B\nC --> D\nC -->|retry| C',
+  ];
+  for (const direction of ['TB', 'BT', 'LR', 'RL']) for (const body of bodies) {
+    const { model, errors } = parse(body, 'flowchart', `flowchart ${direction}`);
+    assert.deepEqual(errors, []);
+    const { nodes, frames } = layoutGraph(model);
+    const outside = nodes.find(n => n.id === 'C');
+    assert.deepEqual(frames.filter(f => touch(outside, f)).map(f => f.id), [], `${direction}\n${body}`);
+  }
+});
+
+// A frame can hold a column in place. What sits on its left has to give way instead of overlapping it.
+test('an edge label gives way when a frame pins the next column', () => {
+  for (const inner of ['N0', 'N0 --> N0']) {
+    const { model, errors } = parse(`state Group {\n${inner}\n}\nN0 --> N1\nN0 --> N2 : long operation retry\nN0 --> N3\nN1 --> N2`, 'stateDiagram-v2');
+    assert.deepEqual(errors, []);
+    const { nodes, labels } = layoutGraph(model);
+    assert.deepEqual(labels.flatMap(l => nodes.filter(n => touch(l, n)).map(n => n.id)), [], inner);
+  }
 });

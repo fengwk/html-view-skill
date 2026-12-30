@@ -212,3 +212,21 @@ test('block padding honors merged configuration', () => {
   assert.ok(invalid.svg);
   assert.deepEqual(invalid.diagnostics.map(({ code, severity }) => [code, severity]), [['IGNORED_CONFIG', 'warning']]);
 });
+
+// Dense multi-edge grids must widen shared corridors instead of failing on edge declaration order.
+test('dense multi-edge block grids widen corridors regardless of edge order', () => {
+  const cases = [
+    ['columns 3\nA\nB\nC\nD\nE\nF\nA --> B\nA --> C\nA --> F\nD --> C\nE --> C', 5],
+    ['columns 3\nA\nB\nC\nD\nE\nF\nA --> B\nA --> C\nA --> F\nE --> C\nD --> C', 5],
+    ['columns 3\nA\nB\nC\nD\nE\nA --> B\nA --> C\nA --> F\nC --> E\nD --> C\nC --> A', 6],
+    ['columns 3\nA\nB\nC\nD\nE\nA --> B\nA --> C\nA --> F\nD --> F\nF --> B\nD --> C', 6],
+    ['columns 3\nA\nB\nC\nD\nE\nA --> B\nA --> F\nC --> D\nC --> A\nF --> B', 5],
+    ['columns 3\nA\nB\nA --> C\nC --> D\nA --> E\nD --> F\nD --> B', 5],
+  ];
+  for (const [body, edgeCount] of cases) {
+    for (const width of [360, 800]) {
+      const result = render(body, width);
+      assert.equal(byKind(result, 'edge').length, edgeCount, `${width}: ${body}`);
+    }
+  }
+});

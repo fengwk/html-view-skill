@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.3
+
+### Fixed
+
+- **Block diagrams:** Dense Mermaid `block` grids now widen congested gaps and retry routing instead of rejecting valid connections based on edge order.
+- **Self-loops:** Reserve space for nested loops and their labels, pair their ports from the outside in, and keep other edges clear of loop arrowheads. Closed subgraphs retain their self-loops when placed beside standalone nodes.
+- **Routes and labels:** Keep labels attached to their own paths after rerouting, reduce overlaps with adjacent lines and arrowheads, and redraw line jumps at the updated crossings. Flowchart and state diagram paths and their labels now share a `data-kc-edge` identifier.
+
+### Performance
+
+- Index segments and obstacles during route search to reduce repeated collision checks on dense diagrams.
+
 ## 0.5.2
 
 ### Fixed

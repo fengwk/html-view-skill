@@ -13,7 +13,7 @@ var straight = (a, b) => ({
 	p1: b
 });
 var BLOCKER = "\0blocker";
-function routeBoard({ width, height, nodes, frames, blockers = [], edges }) {
+function routeBoard({ width, height, nodes, frames, blockers = [], edges, provisional = false }) {
 	const boxes = new Map([...nodes, ...frames].map((box) => [box.id, box]));
 	const routed = edges.map((edge) => {
 		const a = center(boxes.get(edge.from)), b = center(boxes.get(edge.to));
@@ -47,7 +47,10 @@ function routeBoard({ width, height, nodes, frames, blockers = [], edges }) {
 	repairRoutes(geometry, new Map(routed.map((edge) => [edge.id, {
 		from: edge.from,
 		to: edge.to
-	}])), { board: true });
+	}])), {
+		board: true,
+		provisional
+	});
 	return {
 		failed: routed.filter((edge) => edge.segments === edge.initial).map((edge) => edge.id),
 		edges: routed.filter((edge) => edge.segments !== edge.initial).map((edge) => ({
