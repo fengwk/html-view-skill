@@ -1,6 +1,6 @@
 {
   "name": "@fengwk/kchart",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "type": "module",
   "license": "MIT",
   "description": "Deterministic, offline SVG charts and a controlled Mermaid subset",

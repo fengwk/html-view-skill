@@ -806,7 +806,7 @@ function borders({ x, y, w, h }) {
   return [straight(a, b), straight(b, c), straight(c, d), straight(d, a)];
 }
 
-export function repairRoutes(geometry, redirects = new Map(), { board = false, provisional = false, moved, forkTargets } = {}) {
+export function repairRoutes(geometry, redirects = new Map(), { board = false, provisional = false, moved, forkTargets, retry } = {}) {
   const nodes = new Map(geometry.nodes.map(node => [node.id, node]));
   const frames = new Map(geometry.frames.map(frame => [frame.id, { ...frame, frame: true }]));
   const endpoint = id => nodes.get(id) ?? frames.get(id);
@@ -833,6 +833,18 @@ export function repairRoutes(geometry, redirects = new Map(), { board = false, p
   const lateral = faces && (vertical(faces[0]) ? 'x' : 'y');
   // An ordinary edge that enters the node between the legs reads as another end of the loop.
   const loopAreas = lateral && geometry.type !== 'er' ? fixedLoops.filter(e => endpoint(e.from)).map(e => loopArea(e, endpoint(e.from), lateral)) : [];
+  // The loop rectangle starts at the reserved box, but on an inset or sloping
+  // outline the actual legs start inside it. Protect those strokes individually:
+  // filling the entire bounding box would block the other faces of the glyph.
+  if (retry?.loops) for (const e of fixedLoops) {
+    const owner = endpoint(e.from);
+    if (!owner) continue;
+    for (const { x, y } of [e.start, e.end]) {
+      const w = owner.x + owner.w - x, h = owner.y + owner.h - y;
+      if (lateral === 'x' && w > 0) loopAreas.push({ x, y: y - .5, w, h: 1 });
+      if (lateral === 'y' && h > 0) loopAreas.push({ x: x - .5, y, w: 1, h });
+    }
+  }
   const straighten = !board && geometry.model?.variant !== 'agentflow' && (geometry.type === 'flowchart' || geometry.type === 'state');
   const isFlowchart = !board && geometry.type === 'flowchart' && !geometry.model?.nodes.some(node => node.block);
   // Explicit frame routes already own their ports and tracks; retain their repair order.
@@ -851,7 +863,7 @@ export function repairRoutes(geometry, redirects = new Map(), { board = false, p
       && !rawTitles.some(t => overlaps(b, t))
       && !markerBoxes.some(m => overlaps(b, m))
       && !otherLabels.some(l => overlaps(b, l))
-      && !segBoxHits(occIdx, b);
+      && !segBoxHits(occIdx, retry?.labels ? expand(b, 2) : b);
     const rCenter = { x: r.x + r.w / 2, y: r.y + r.h / 2 };
     if (pointOnEdgeCurves(rCenter, edge.segments, 2) && clearBox(r)) return true;
     for (const seg of edge.segments) {
@@ -875,7 +887,11 @@ export function repairRoutes(geometry, redirects = new Map(), { board = false, p
     const { from, to } = redirects.get(edge.id);
     return Math.abs(coordinate(endpoint(from) ?? edge.start) - coordinate(endpoint(to) ?? edge.end));
   };
-  const ordered = [...geometry.edges].sort((a, b) => Number(!!back(a)) - Number(!!back(b)) || (projectForward ?
+  // Vary only the tie-breaker. Reserved tracks and projections still take precedence.
+  const ordered = [...geometry.edges];
+  if (retry?.reverse) ordered.reverse();
+  if (retry?.longest) ordered.sort((a, b) => distance(b.start, b.end) - distance(a.start, a.end));
+  ordered.sort((a, b) => Number(!!back(a)) - Number(!!back(b)) || (projectForward ?
     Number(pending.has(a.id)) - Number(pending.has(b.id)) ||
     (pending.has(a.id) && pending.has(b.id) ? span(a) - span(b) : 0) : 0));
   const frameSides = [...frames.values()].flatMap(borders);
@@ -926,7 +942,7 @@ export function repairRoutes(geometry, redirects = new Map(), { board = false, p
       collinear = edge.segments.some(seg => settled.some(other => sharesRun(seg.p0, seg.p1, other.p0, other.p1, COLLINEAR_GAP, 4)));
       // A frame exit can run alongside a member's track. Only separate external links:
       // a frame-to-descendant connection must keep its inward-facing port.
-      nearParallel = !borderHit && !collinear && isFlowchart && !isBack &&
+      nearParallel = !borderHit && !collinear && (isFlowchart || retry?.tracks) && !isBack &&
         !fromAncestors.has(to.id) && !toAncestors.has(from.id) &&
         edge.segments.some(seg => settled.some(other => sharesRun(seg.p0, seg.p1, other.p0, other.p1, EDGE_CLEAR, 8)));
       collision = borderHit || collinear || nearParallel;
@@ -944,7 +960,7 @@ export function repairRoutes(geometry, redirects = new Map(), { board = false, p
       collision = true;
     }
     let preOccAll = null, preOccIdx = null;
-    if (!collision && (isFlowchart || geometry.type === 'state') && edge.labelRect && !edge.fromFrame && !edge.toFrame) {
+    if (!collision && (isFlowchart || geometry.type === 'state' || retry?.labels) && edge.labelRect && !edge.fromFrame && !edge.toFrame) {
       preOccAll = occupied ?? occupiedOf();
       preOccIdx = indexSegs(preOccAll);
       const allMarkers = geometry.edges.flatMap(e => e.style === 'invisible' || pending.has(e.id) ? [] : markerBoxesOf(e, e.segments));
@@ -1071,7 +1087,9 @@ export function repairRoutes(geometry, redirects = new Map(), { board = false, p
           || route([], { ...baseForward, maxBends: undefined, maxRetreat: TRACK_GAP, strictClear: true, cappedDetour: true })
           || (collinear && route([], { ...baseForward, maxBends: undefined, maxRetreat: TRACK_GAP, cappedDetour: true }))
           || (collinear && route([], { ...baseForward, maxBends: undefined, cappedDetour: true }))
-          || ((collinear || borderHit || arrowClash) && ((forwardRuns.length && route(forwardRuns, undefined, strictGuard)) || route([], undefined, strictGuard) || (borderHit && route([], undefined, markerOnlyGuard)) || (borderHit && route([], undefined, null))));
+          // Only the scored retry can spend extra turns to separate near-parallel tracks.
+          || (retry?.tracks && nearParallel && route([], { ...baseForward, strictClear: true }))
+          || ((collinear || borderHit || arrowClash || retry?.tracks) && ((forwardRuns.length && route(forwardRuns, undefined, strictGuard)) || route([], undefined, strictGuard) || (borderHit && route([], undefined, markerOnlyGuard)) || (borderHit && route([], undefined, null))));
       }
       if (labelBlocked || arrowClash || loopHit) {
         return (baseForward && (
@@ -1117,17 +1135,14 @@ export function repairRoutes(geometry, redirects = new Map(), { board = false, p
   return geometry;
 }
 
-// Recompute jump arcs after route repair so rerouted crossings never leave orphaned bumps.
-function refreshJumps(geometry) {
-  const HOP_R = 5, KAPPA = 0.5522847498;
-  const dir = geometry.direction || 'TB';
-  const horizJumps = dir === 'TB' || dir === 'BT';
-  const archSign = dir === 'BT' || dir === 'RL' ? 1 : -1;
-  const isStraightAxis = seg => seg.kind !== 'corner' && seg.kind !== 'jump' &&
-    (Math.abs(seg.p0.x - seg.p1.x) < .01 || Math.abs(seg.p0.y - seg.p1.y) < .01) &&
-    distance(seg.p0, seg.p1) > .01;
-  // 1. Strip existing jump arcs and merge collinear flanking straight segments.
-  for (const edge of geometry.edges) {
+const isStraightAxis = seg => seg.kind !== 'corner' && seg.kind !== 'jump' &&
+  (Math.abs(seg.p0.x - seg.p1.x) < .01 || Math.abs(seg.p0.y - seg.p1.y) < .01) &&
+  distance(seg.p0, seg.p1) > .01;
+
+// A jump may span more than one crossing. Restore its underlying straight run
+// before either counting crossings or placing new jumps.
+function stripJumps(edges) {
+  for (const edge of edges) {
     if (edge.style === 'invisible' || !edge.segments?.length) continue;
     if (!edge.segments.some(s => s.kind === 'jump')) continue;
     const clean = [];
@@ -1157,7 +1172,16 @@ function refreshJumps(geometry) {
     }
     edge.segments = clean;
   }
-  // 2. Collect all straight runs and endpoints across final settled routes.
+}
+
+// Recompute jump arcs after route repair so rerouted crossings never leave orphaned bumps.
+function refreshJumps(geometry) {
+  const HOP_R = 5, KAPPA = 0.5522847498;
+  const dir = geometry.direction || 'TB';
+  const horizJumps = dir === 'TB' || dir === 'BT';
+  const archSign = dir === 'BT' || dir === 'RL' ? 1 : -1;
+  stripJumps(geometry.edges);
+  // Collect all straight runs and endpoints across final settled routes.
   const runs = [], allEnds = [];
   for (const edge of geometry.edges) {
     if (edge.style === 'invisible' || !edge.segments?.length) continue;
@@ -1168,7 +1192,7 @@ function refreshJumps(geometry) {
       allEnds.push(seg.p0, seg.p1);
     }
   }
-  // 3. Re-insert jump arcs on runs matching the diagram's cross-axis where another edge crosses.
+  // Re-insert jump arcs on runs matching the diagram's cross-axis where another edge crosses.
   const axisKey = horizJumps ? 'x' : 'y';
   const crossKey = horizJumps ? 'y' : 'x';
   for (const edge of geometry.edges) {
@@ -1224,6 +1248,60 @@ function refreshJumps(geometry) {
     }
     if (touched) edge.segments = out;
   }
+}
+
+// Inspect the finished geometry, not the order-dependent intermediate reservations.
+// Only used for small graphs. A short shared fan at a common port is not a track.
+export function routeConflicts({ edges, nodes, frames }) {
+  const paths = edges.filter(e => e.style !== 'invisible').map(e => ({ ...e }));
+  stripJumps(paths);
+  const markers = paths.flatMap(e => edgeMarkerTris(e, e.segments));
+  const boxes = paths.flatMap(e => markerBoxesOf(e, e.segments));
+  let arrows = 0, labels = 0, tracks = 0, loops = 0, crossings = 0, foreign = 0, through = 0;
+  const fans = new Set();
+  if (frames.length) {
+    const parents = new Map(frames.map(f => [f.id, f.parent]));
+    for (const n of nodes) {
+      const own = new Set();
+      for (let id = n.parent; id && !own.has(id); id = parents.get(id)) own.add(id);
+      for (const f of frames) if (n.id !== f.id && !own.has(f.id) && overlaps(expand(n, -.5), f)) foreign++;
+    }
+  }
+  for (let i = 0; i < markers.length; i++) {
+    for (let j = 0; j < i; j++) if (triOverlap(markers[i], markers[j])) arrows++;
+  }
+  for (let i = 0; i < paths.length; i++) {
+    const a = paths[i];
+    if (nodes.some(n => n.id !== a.from && n.id !== a.to && a.segments.some(s => hits(s.p0, s.p1, n)))) through++;
+    if (a.labelRect) {
+      const box = a.labelRect;
+      if (nodes.some(n => overlaps(box, n)) || boxes.some(b => overlaps(box, b)) ||
+          paths.some(b => b !== a && ((b.labelRect && overlaps(box, b.labelRect)) ||
+            b.segments.some(s => hits(s.p0, s.p1, box))))) labels++;
+    }
+    for (let j = 0; j < i; j++) {
+      const b = paths[j];
+      let close = false;
+      for (const s of a.segments) for (const t of b.segments) {
+        if (crosses(s, t)) {
+          crossings++;
+          if (a.self !== b.self) loops++;
+        }
+        if (close || !(sharesRun(s.p0, s.p1, t.p0, t.p1, EDGE_CLEAR, 8) ||
+            sharesRun(s.p0, s.p1, t.p0, t.p1, COLLINEAR_GAP, 4))) continue;
+        if (Math.min(distance(s.p0, s.p1), distance(t.p0, t.p1)) <= 26) {
+          if (a.from === b.from && s === a.segments[0] && t === b.segments[0] && distance(s.p0, t.p0) <= EDGE_CLEAR) continue;
+          if (a.to === b.to && s === a.segments.at(-1) && t === b.segments.at(-1) && distance(s.p1, t.p1) <= EDGE_CLEAR) continue;
+        }
+        close = true;
+      }
+      if (close) {
+        tracks++;
+        if (a.from === b.from) fans.add(a.from);
+      }
+    }
+  }
+  return { arrows, labels, tracks, loops, fans, through, foreign, crossings };
 }
 
 export function placeGraphLabels(geometry, measure) {
@@ -1339,7 +1417,16 @@ export function placeGraphLabels(geometry, measure) {
       nodes.some(other => other !== n && overlaps(box, other)) ||
       allMarkers.some(mb => overlaps(box, mb)) ||
       edges.some(e => e.labelRect && overlaps(box, e.labelRect));
-    const chosen = candidates.find(c => !blocked(c.rect)) ?? candidates[0];
+    // On a short bar the central side slots can both be occupied by arrows. Keep the
+    // same anchor, moving the caption only as far as needed to clear the stem.
+    let chosen = candidates.find(c => !blocked(c.rect));
+    if (!chosen) {
+      for (const dy of [-6, 6, -12, 12, -18, 18, -24, 24]) {
+        const slot = candidates.slice(0, 2).find(c => !blocked({ ...c.rect, y: midY + dy }));
+        if (slot) { chosen = { ...slot, y: midY + dy }; break; }
+      }
+    }
+    chosen ??= candidates[0];
     n.glyphLabelLeft = chosen.left;
     n.glyphLabelPos = chosen.pos;
     n.glyphLabelY = chosen.y ?? null;

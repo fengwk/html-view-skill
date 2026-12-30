@@ -677,6 +677,197 @@ test('edge labels never occlude arrowheads or non-host edges', () => {
   }
 });
 
+test('long return labels leave the forward track visible without moving to a remote bend', () => {
+  for (const dir of ['TB', 'BT']) for (const compact of [false, true]) {
+    const src = `flowchart ${dir}\nA --> B\nB -->|long operation retry| A\nB -->|retry| B`;
+    const r = inspectRenderedEdges(src, { width: 640, compact, lang: 'en' });
+    assert.equal(r.labelCount, 2);
+    assert.deepEqual(r.labelCutsOtherEdge, [], src);
+    assert.deepEqual(r.labelDetachedFromHost, [], src);
+    assert.deepEqual(r.labelCoversArrow, [], src);
+    assert.deepEqual(r.geometry, [], src);
+    assert.equal(r.edges.find(e => e.from === 'A').runs.length, 1, src);
+  }
+});
+
+test('card labels have a clear track even when ordinary label placement runs out of space', () => {
+  const src = `classDiagram
+direction BT
+class N0 {
++String name
++run() void
+}
+N0 --> N1
+N0 --> N2
+N2 --> N3 : 请求重新发送
+N1 --> N4
+N4 --> N5 : x
+N2 --> N6 : recheck
+N3 --> N0 : x
+N4 --> N3
+N4 --> N6
+N3 --> N3 : No
+N0 --> N0 : No
+N0 --> N0 : recheck`;
+  const r = inspectRenderedEdges(src, { width: 360, compact: true, lang: 'en' });
+  assert.equal(r.labelCount, 7);
+  assert.deepEqual(r.platesPerLabel, Array(7).fill(1));
+  assert.deepEqual(r.geometry, []);
+});
+
+test('crowded exits keep distinct tracks for parallel edges and their arrows', () => {
+  for (const dir of ['LR', 'RL']) {
+    const src = `flowchart ${dir}\nA\nB\nC\nD\nE\nA --> B\nA --> C\nC --> D\nC -->|ok| E\nA --> D\nB --> D\nA --> C\nA --> C\nA <-->|Not allowed| D`;
+    const r = inspectRenderedEdges(src, { width: 1200, compact: true, lang: 'en' });
+    assert.equal(r.edges.length, 9);
+    assert.deepEqual(r.geometry, [], src);
+    assert.deepEqual(r.arrowClashes, [], src);
+    assert.deepEqual(r.labelCutsOtherEdge, [], src);
+    assert.deepEqual(r.sameSourceCrosses, [], src);
+  }
+});
+
+// The first clear detour has ten crossings. Restoring the underlying runs before
+// comparing alternatives keeps the original three without merging parallel edges.
+test('repairing a busy fan does not spend seven avoidable crossings', () => {
+  const src = `flowchart RL
+A
+B
+C
+D
+E
+F
+G
+H
+I
+A -->|是| B
+B <--> C
+B <--> D
+A -->|Not allowed| E
+E --> F
+F -->|是| G
+F --> H
+A --> I
+B --> D
+A --> D
+B --> C
+B <--> C
+A --> D
+A --> D
+A --> C
+A -->|通过校验| D
+B --> C`;
+  const r = inspectRenderedEdges(src, { width: 1200, compact: false, lang: 'en' });
+  assert.equal(r.edges.length, 17);
+  assert.deepEqual(r.geometry, []);
+  assert.deepEqual(r.orphanJumps, []);
+  assert.deepEqual(r.arrowClashes, []);
+  assert.deepEqual(r.labelCutsOtherEdge, []);
+  assert.ok(r.sameSourceCrosses.length + r.sameTargetCrosses.length + r.otherCrosses.length <= 3);
+});
+
+test('a different repair order can separate congested diamond arrivals', () => {
+  const src = `flowchart RL
+A{A}
+B[B]
+C[C]
+D(D)
+E[开始测试]
+F[process]
+G[G]
+H[步骤名称]
+A <--> B
+A <-->|ok| C
+A --> D
+A -->|是| E
+A <-->|test| F
+A --> G
+A --> H
+C -->|长长的分支标签| A
+B --> D
+D -->|通过校验| A
+F --> A
+B --> A
+G --> A`;
+  const r = inspectRenderedEdges(src, { width: 640, compact: false, lang: 'en' });
+  assert.equal(r.edges.length, 13);
+  assert.deepEqual(r.geometry, []);
+  assert.deepEqual(r.arrowClashes, []);
+  assert.deepEqual(r.labelCutsOtherEdge, []);
+});
+
+test('a crowded fork can move its external caption out of an incoming arrow', () => {
+  const src = 'flowchart TB\nA@{shape: doc, label: "Task"}\nB[B]\nC@{shape: fork, label: "A"}\nD@{shape: fork, label: "Next step"}\nE@{shape: hex, label: "A"}\nA --> B\nB --> C\nB -->|retry| D\nC <--> E\nA --> C\nD --> E\nD --> B\nD <-->|test| A';
+  const r = inspectRenderedEdges(src, { width: 480, compact: true, lang: 'en' });
+  assert.deepEqual(r.geometry, []);
+  assert.deepEqual(r.arrowClashes, []);
+});
+
+test('a loop on a slanted bolt clears a neighbouring stem even inside the padded glyph box', () => {
+  const src = 'flowchart TB\nB@{shape: bolt, label: "Step"}\nA -->|recheck| B\nB --> C\nB -->|No| B';
+  const r = inspectRenderedEdges(src, { width: 240, compact: false, lang: 'en' });
+  assert.deepEqual(loopCrossings(r), []);
+  assert.deepEqual(misplacedLoopLabels(r, 'TB'), []);
+  assert.deepEqual(r.geometry, []);
+});
+
+test('an outside track separates long transfers between two occupied frames', () => {
+  const src = `flowchart BT
+subgraph G1
+A[process]
+B(B)
+C{C}
+D{D}
+E(process)
+F[开始测试]
+G[process]
+end
+subgraph G2
+H(H)
+I(IIIIIIIII)
+end
+A <--> B
+A --> C
+C --> D
+B --> E
+A --> F
+C --> G
+B --> H
+F --> I
+F -->|是| D
+A --> I
+B --> I
+E --> C
+A --> H
+G --> I`;
+  const r = inspectRenderedEdges(src, { width: 360, compact: true, lang: 'en' });
+  assert.equal(r.edges.length, 14);
+  assert.equal(r.labelCount, 1);
+  assert.deepEqual(r.geometry, []);
+  assert.deepEqual(r.labelCutsOtherEdge, []);
+  assert.deepEqual(r.labelDetachedFromHost, []);
+  assert.deepEqual(r.orphanJumps, []);
+});
+
+test.each(['TB', 'BT', 'LR', 'RL'])('bidirectional stems on a fixed glyph stay clear of both loop legs (%s)', dir => {
+  const src = `flowchart ${dir}
+A@{shape: bolt, label: "Step"}
+A --> B
+A -->|cancel operation| C
+B --> D
+A <-->|recheck| E
+A <--> B
+A <--> B
+A <-->|long operation retry| A`;
+  const r = inspectRenderedEdges(src, { width: 240, compact: true, lang: 'en' });
+  assert.equal(r.edges.length, 7);
+  assert.deepEqual(r.geometry, []);
+  assert.deepEqual(loopCrossings(r), []);
+  assert.deepEqual(misplacedLoopLabels(r, dir), []);
+  assert.deepEqual(r.arrowClashes, []);
+  assert.deepEqual(r.labelCutsOtherEdge, []);
+});
+
 test('state transitions with no clear label position reroute rather than hiding another transition', () => {
   const bodies = [
     'state Group {\nN0\nN1\nN2\nN0 --> N1 : 请求重新发送\nN0 --> N2\n}\nN0 --> N3\nN3 --> N4\nN2 --> N5\nN5 --> N2\nN1 --> N5 : recheck\nN5 --> N5\nN4 --> N4 : retry',

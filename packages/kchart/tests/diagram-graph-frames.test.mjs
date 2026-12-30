@@ -76,6 +76,22 @@ test('a node with a self-loop is never drawn over a frame it does not belong to'
   }
 });
 
+test('alignment cannot turn a non-member into a member of a flowchart or composite state', () => {
+  for (const dir of ['TB', 'BT', 'LR', 'RL']) {
+    for (const [kind, body, header] of [
+      ['flowchart', 'subgraph G\nA\nB\nend', `flowchart ${dir}`],
+      ['stateDiagram-v2', `direction ${dir}\nstate G {\nA\nB\n}`, 'stateDiagram-v2'],
+    ]) {
+      const { model, errors } = parse(`${body}\nA --> C\nC --> B`, kind, header);
+      assert.deepEqual(errors, []);
+      const { nodes, frames, edges } = layoutGraph(model);
+      const box = frames.find(f => f.id === 'G');
+      assert.deepEqual(nodes.filter(n => touch(n, box)).map(n => n.id).sort(), ['A', 'B'], `${kind} ${dir}`);
+      assert.deepEqual(edges.map(e => [e.from, e.to]), [['A', 'C'], ['C', 'B']]);
+    }
+  }
+});
+
 // A frame can hold a column in place. What sits on its left has to give way instead of overlapping it.
 test('an edge label gives way when a frame pins the next column', () => {
   for (const inner of ['N0', 'N0 --> N0']) {

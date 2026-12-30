@@ -1,6 +1,6 @@
 import { __exportAll } from "../_virtual/_rolldown/runtime.js";
 import { DIRECTIONS, FONT as FONT$1, fallbackMeasure, maxWidthOf, warning, wrapText } from "./support.js";
-import { crosses, edgeMarkerTris, placeGraphLabels, repairRoutes, triOverlap } from "./graph-route.js";
+import { crosses, edgeMarkerTris, placeGraphLabels, repairRoutes, routeConflicts, triOverlap } from "./graph-route.js";
 import { flowOutlineName, outlinePort, shapeGlyphBox, shapeOutline, shapeSize } from "./shapes.js";
 // src/diagram/graph-layout.js
 var graph_layout_exports = /* @__PURE__ */ __exportAll({ layoutGraph: () => layoutGraph });
@@ -27,6 +27,8 @@ var FRAME_PAD = 14;
 var MARGIN = 16;
 var SIDE_PORT_FRACTION = .4;
 var LOOP_EXT = 24;
+var ER_STUB = 18;
+var ER_PORT_SPACING = 28;
 var markOf = (cls) => cls === "new" ? "+ " : cls === "info" ? "~ " : cls === "ok" ? "= " : "";
 function labelBlock(item, rect) {
 	const titleH = item.titleLines.length * 19;
@@ -97,7 +99,10 @@ function outsideKeys(geometry, members, ids) {
 var ORDER_SEARCH_NODES = 60;
 var ORDER_SEARCH_TRIES = 12;
 function orderBlocks(geometry, settle) {
-	if (!geometry.blocks?.length || geometry.nodes.length > ORDER_SEARCH_NODES) return geometry;
+	if (!geometry.blocks?.length || geometry.nodes.length > ORDER_SEARCH_NODES) return {
+		geometry,
+		hints: null
+	};
 	const seqOf = new Map(geometry.model.nodes.map((node) => [node.id, node.seq]));
 	let best = geometry, score = crossingCount(geometry), hints = /* @__PURE__ */ new Map(), tries = 0;
 	for (const block of geometry.blocks) {
@@ -124,7 +129,10 @@ function orderBlocks(geometry, settle) {
 			});
 		}
 	}
-	return best;
+	return {
+		geometry: best,
+		hints
+	};
 }
 function bendCount({ segments }) {
 	if (!segments?.length) return 0;
@@ -174,20 +182,126 @@ function balanceDecisions(source, options, base) {
 	if (!state.changed || candidate.width > base.width + state.margin + .01 || candidate.height > base.height + 12 + .01) return base;
 	repairRoutes(candidate, /* @__PURE__ */ new Map(), {
 		moved,
-		forkTargets
+		forkTargets,
+		retry: options.retry
 	});
 	const gains = candidate.edges.map((e, i) => bendCount(base.edges[i]) - bendCount(e));
 	const crossings = (g) => crossingCount(g) + g.edges.reduce((n, e) => n + e.segments.filter((s) => s.kind === "jump").length / 2, 0);
 	return gains.every((g) => g >= 0) && gains.some((g) => g > 0) && crossings(candidate) <= crossings(base) && totalRetreat(candidate) <= totalRetreat(base) + .01 ? candidate : base;
 }
-function layoutGraph(source, options = {}, info = {}) {
-	const settle = (hints) => {
-		const arranged = arrangeGraph(source, options, info, true, hints);
-		repairRoutes(arranged);
-		return arranged;
+function sameGraph(a, b) {
+	const same = (left, right, fields) => left.length === right.length && left.every((item, i) => fields.every((key) => item[key] === right[i][key]));
+	return same(a.nodes, b.nodes, ["id", "parent"]) && same(a.frames, b.frames, ["id", "parent"]) && same(a.labels, b.labels, ["edge"]) && same(a.edges, b.edges, [
+		"id",
+		"from",
+		"to",
+		"self",
+		"label",
+		"startMark",
+		"endMark"
+	]) && b.edges.every((edge, i) => edge.segments.length && !!edge.labelRect === !!a.edges[i].labelRect);
+}
+function chooseRoutes(source, draw) {
+	const base = draw();
+	if (!["flowchart", "state"].includes(source.type) || source.variant === "agentflow" || base.nodes.length > ORDER_SEARCH_NODES || base.edges.length > 100) return base;
+	const issues = routeConflicts(base);
+	const { tracks, labels, arrows, fans, loops, through, foreign } = issues;
+	if (!tracks && !labels && !arrows && !loops && !through && !foreign) return base;
+	const attempts = [];
+	if (foreign || loops) attempts.push({});
+	if (labels) {
+		const widenReturns = base.edges.some((e) => e.reversed && e.labelRect);
+		if (widenReturns && !source.nodes.some((n) => n.block)) attempts.push({
+			labels: true,
+			widenReturns
+		});
+		attempts.push({ labels: true });
+	}
+	if (fans.size && source.type === "flowchart") {
+		const counts = /* @__PURE__ */ new Map();
+		for (const e of base.edges) if (fans.has(e.from) && !e.self && e.style !== "invisible") counts.set(e.from, (counts.get(e.from) || 0) + 1);
+		const side = base.direction === "LR" || base.direction === "RL" ? "h" : "w";
+		const exits = base.nodes.filter((n) => counts.has(n.id) && ["rect", "rounded"].includes(flowOutlineName(n.shape)));
+		for (const pitch of [5, 12]) if (exits.some((n) => n[side] < 8 + (counts.get(n.id) - 1) * pitch)) attempts.push({
+			labels,
+			counts,
+			pitch
+		});
+	}
+	if (loops) attempts.push({ splitFace: true });
+	const gutter = {
+		gutter: 12,
+		tracks: true,
+		labels: true,
+		reverse: true
 	};
-	const geometry = source.type === "er" ? arrangeGraph(source, options, info) : balanceDecisions(source, options, orderBlocks(settle(null), settle));
-	if (source.type !== "er") placeGraphLabels(geometry, options.measure ?? fallbackMeasure);
+	const tight = base.blocks?.length && tracks && !fans.size;
+	if (tight) attempts.push(gutter);
+	if (tracks || arrows || through) attempts.push({
+		tracks: true,
+		labels
+	});
+	if (tracks || arrows || through || labels || loops) attempts.push({
+		reverse: true,
+		labels,
+		narrow: loops
+	}, {
+		longest: true,
+		tracks: true,
+		labels
+	});
+	if (!tight) attempts.push(gutter);
+	const defects = [
+		"foreign",
+		"through",
+		"arrows",
+		"labels",
+		"loops",
+		"tracks"
+	];
+	const bends = (g) => g.edges.reduce((sum, edge) => sum + bendCount(edge), 0);
+	const cost = (g, score) => score.crossings * 8 + bends(g) + totalRetreat(g) / 12 + g.width * g.height / (base.width * base.height);
+	let best = base, score = issues;
+	for (const retry of attempts.slice(0, 6)) {
+		if (!retry.pitch && !defects.some((key) => score[key]) && score.crossings <= issues.crossings + 2 && bends(best) < bends(base) + 6) break;
+		const candidate = draw({
+			...retry,
+			foreign,
+			loops
+		});
+		if (!sameGraph(base, candidate)) continue;
+		const next = routeConflicts(candidate);
+		if (defects.some((key) => next[key] > issues[key])) continue;
+		const diff = defects.find((key) => next[key] !== score[key]);
+		if (diff ? next[diff] < score[diff] : best !== base && cost(candidate, next) < cost(best, score)) {
+			best = candidate;
+			score = next;
+		}
+	}
+	return best;
+}
+function layoutGraph(source, options = {}, info = {}) {
+	let order = null;
+	const geometry = chooseRoutes(source, (retry) => {
+		const model = {
+			...source,
+			edges: source.edges.map((e) => ({ ...e }))
+		};
+		const opts = {
+			...options,
+			retry
+		};
+		if (model.type === "er") return arrangeGraph(model, opts, info);
+		const settle = (hints) => repairRoutes(arrangeGraph(model, opts, info, true, hints), /* @__PURE__ */ new Map(), { retry });
+		const arranged = retry ? {
+			geometry: settle(order),
+			hints: order
+		} : orderBlocks(settle(null), settle);
+		order = arranged.hints;
+		const graph = balanceDecisions(model, opts, arranged.geometry);
+		placeGraphLabels(graph, options.measure ?? fallbackMeasure);
+		return graph;
+	});
 	delete geometry.blocks;
 	if (source.type !== "er" && (source.nodes.length > 60 || geometry.width > (options.width ?? Infinity) * 2)) geometry.errors = [warning("LARGE_DIAGRAM", options.lang ?? info.lang, info.headerLine ?? 1, "图较大，可在框内滚动", "Large diagram; scroll within the frame", "考虑拆成多张图", "Consider splitting the diagram")];
 	return geometry;
@@ -414,7 +528,7 @@ function arrangeGraph(source, options, info, allowCompact = true, hints = null) 
 		model
 	};
 	if (redirects.size) {
-		repairRoutes(result, redirects);
+		repairRoutes(result, redirects, { retry: options.retry });
 		if ([...redirects].some(([seq, original]) => !result.edges.some((edge) => edge.id === seq && edge.from === original.from && edge.to === original.to))) return arrangeGraph(source, options, info, false);
 	}
 	if (compact) result.blocks = [...blocks.values()].filter((block) => block.whole).map(({ frame, members }) => ({
@@ -423,10 +537,10 @@ function arrangeGraph(source, options, info, allowCompact = true, hints = null) 
 	}));
 	return result;
 }
-function planLoops(edges, isLR, measure) {
+function planLoops(edges, isLR, measure, er) {
 	const loops = edges.map((edge) => {
 		const labelLines = edge.label ? wrapText(edge.label, 120, FONT.label, measure) : edge.icon ? [""] : [];
-		const w = labelLines.length ? maxWidthOf(labelLines, FONT.label, measure) + 10 + (edge.icon ? 22 : 0) : 0;
+		const w = labelLines.length ? maxWidthOf(labelLines, FONT.label, measure) + 10 + (edge.icon && !er ? 22 : 0) : 0;
 		const h = labelLines.length ? labelLines.length * 16 + 6 : 0;
 		return {
 			edge,
@@ -438,9 +552,10 @@ function planLoops(edges, isLR, measure) {
 	let right = 0, halfSpan = 0;
 	for (const loop of [...loops].sort((a, b) => a.labelH - b.labelH)) {
 		const halfW = loop.labelW / 2;
-		loop.extent = Math.max(LOOP_EXT, halfW + 12, right + Math.max(12, halfW + 8));
+		loop.extent = Math.max(LOOP_EXT, halfW + (er ? 22 : 12), right + Math.max(12, halfW + 8));
 		right = loop.extent + halfW;
-		halfSpan = Math.max(8, loop.labelH / 2 + 3, halfSpan ? halfSpan + 12 : 0);
+		const pitch = er ? ER_STUB : 12;
+		halfSpan = er && loops.length === 1 ? pitch / 2 : Math.max(er ? pitch / 2 : 8, loop.labelH / 2 + 3, halfSpan ? halfSpan + pitch : 0);
 		loop.halfSpan = halfSpan;
 	}
 	return {
@@ -449,7 +564,7 @@ function planLoops(edges, isLR, measure) {
 		halfSpan
 	};
 }
-function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions } = {}, movedForks = null) {
+function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions, retry } = {}, movedForks = null) {
 	const direction = DIRECTIONS.includes(model.direction) ? model.direction : "TB";
 	const isLR = direction === "LR" || direction === "RL";
 	const clusters = /* @__PURE__ */ new Map();
@@ -550,17 +665,24 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 			else if (node.shape === "cylinder") th += 12;
 		}
 		if (node.block) ({w: tw, h: th} = node.block);
+		const exits = retry?.counts?.get(node.id);
+		if (exits > 1 && !node.block && !glyph && model.type === "flowchart" && ["rect", "rounded"].includes(flowShape)) {
+			const required = 8 + (exits - 1) * retry.pitch;
+			if (isLR) th = Math.max(th, required);
+			else tw = Math.max(tw, required);
+		}
 		const loops = selfEdges.get(node.id) || [];
 		let loopExtra = 0;
 		let loopPlans = [];
-		if (loops.length && model.type === "er") {
-			const widths = loops.map((edge) => edge.label ? maxWidthOf(wrapText(edge.label, 120, FONT.label, measure), FONT.label, measure) : 0);
-			loopExtra = 26 + Math.max(...widths) + (loops.length - 1) * 12;
-		} else if (loops.length) {
-			const plan = planLoops(loops, isLR, measure);
+		if (loops.length) {
+			const plan = planLoops(loops, isLR, measure, model.type === "er");
 			loopPlans = plan.loops;
 			loopExtra = plan.right;
-			if (loops.length > 1 && !glyph && (!node.block || node.block.elastic) && ![
+			if (model.type === "er") {
+				const required = 2 * (plan.halfSpan + 8);
+				if (isLR) tw = Math.max(tw, required);
+				else th = Math.max(th, required);
+			} else if (loops.length > 1 && !glyph && (!node.block || node.block.elastic) && ![
 				"start",
 				"end",
 				"choice",
@@ -584,7 +706,7 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 			th,
 			bw: cross + loopExtra,
 			bh: Math.max(flow, ...loopPlans.map((loop) => loop.labelH)),
-			offsetCross: loopExtra ? -loopExtra / 2 : 0,
+			offsetCross: loopExtra ? (model.type === "er" && direction === "RL" ? 1 : -1) * loopExtra / 2 : 0,
 			titleLines,
 			descLines,
 			er,
@@ -681,6 +803,7 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 		return reversed.find((item) => !hasInternalOut(item.id)) || reversed[0];
 	};
 	const layoutEdges = [];
+	const inward = [];
 	for (const edge of model.edges) {
 		const fromFrame = isFrameId(edge.from);
 		const toFrame = isFrameId(edge.to);
@@ -699,6 +822,20 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 			if (fromFrame && !membersOf(clusters.get(edge.from)).length) warnings.push(`空子图 ${edge.from} 的连线已跳过`);
 			if (toFrame && !membersOf(clusters.get(edge.to)).length) warnings.push(`空子图 ${edge.to} 的连线已跳过`);
 			continue;
+		}
+		if (model.type === "er" && fromFrame !== toFrame) {
+			const frame = clusters.get(fromFrame ? edge.from : edge.to);
+			const member = fromFrame ? toItem : fromItem;
+			if (isDescendantOf(member.cluster, frame)) {
+				inward.push({
+					edge,
+					frame,
+					member,
+					fromFrame,
+					toFrame
+				});
+				continue;
+			}
 		}
 		if (fromItem === toItem) {
 			edge.skip = true;
@@ -820,6 +957,49 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 			rank.set(item, next);
 		}
 	}
+	if (inward.length) {
+		const banks = /* @__PURE__ */ new Map();
+		const before = direction === "BT";
+		const frames = [...new Set(inward.map((link) => link.frame))].sort((a, b) => b.depth - a.depth);
+		for (const frame of frames) {
+			const ranks = membersOf(frame).map((item) => rank.get(item));
+			const at = before ? Math.min(...ranks) : Math.max(...ranks) + 1;
+			for (const [item, r] of rank) if (r >= at) rank.set(item, r + 1);
+			const block = isLR ? {
+				w: 1,
+				h: ER_STUB
+			} : {
+				w: ER_STUB,
+				h: 1
+			};
+			const bank = measureNode({
+				id: frame.id,
+				label: "",
+				parent: frame.id,
+				seq: frame.seq,
+				block
+			});
+			bank.cluster = frame;
+			bank.boundary = true;
+			banks.set(frame, bank);
+			rank.set(bank, at);
+			realItems.push(bank);
+			allItems.push(bank);
+		}
+		for (const { edge, frame, member, fromFrame, toFrame } of inward) {
+			const bank = banks.get(frame);
+			layoutEdges.push({
+				edge,
+				fromFrame,
+				toFrame,
+				owner: frame,
+				reversed: fromFrame !== before,
+				fromItem: before ? bank : member,
+				toItem: before ? member : bank
+			});
+		}
+		layoutEdges.sort((a, b) => a.edge.seq - b.edge.seq);
+	}
 	let minRank = Math.min(...realItems.map((item) => rank.get(item)));
 	if (!Number.isFinite(minRank)) minRank = 0;
 	for (const item of realItems) item.rank = (rank.get(item) - minRank) * 2;
@@ -901,6 +1081,14 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 			chain[i].down.push(chain[i + 1]);
 			chain[i + 1].up.push(chain[i]);
 		}
+	}
+	if (model.type === "er") for (const item of realItems) {
+		const span = (Math.max(item.up.length, item.down.length) - 1) * ER_PORT_SPACING / .96;
+		const extra = span - (isLR ? item.th : item.tw);
+		if (extra <= 0) continue;
+		item.bw += extra;
+		if (isLR) item.th = span;
+		else item.tw = span;
 	}
 	const rankItems = /* @__PURE__ */ new Map();
 	for (const item of allItems) {
@@ -1650,9 +1838,9 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 				const xs = [];
 				for (const item of block.items) {
 					const owned = item.cluster && item.cluster !== root;
-					const looped = item.loopPlans?.length > 0;
-					if (owned || looped && item.frameOnLeft) min = Math.max(min, item.slotLeft + item.bw / 2 + item.offsetCross);
-					if (owned || looped && item.frameOnRight) max = Math.min(max, item.slotRight - item.bw / 2 + item.offsetCross);
+					const bounded = item.loopPlans?.length || retry?.foreign && item.kind === "real";
+					if (owned || bounded && item.frameOnLeft) min = Math.max(min, item.slotLeft + item.bw / 2 + item.offsetCross);
+					if (owned || bounded && item.frameOnRight) max = Math.min(max, item.slotRight - item.bw / 2 + item.offsetCross);
 					xs.push(anchorX(item));
 				}
 				if (min > max + .01) return null;
@@ -2337,6 +2525,7 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 			const center = flowSide ? rect.x + rect.w / 2 : 0;
 			let min = center - half;
 			let max = center + half;
+			if (retry?.splitFace && flowSide && glyphBox && ownerItem?.loopPlans.length) max = center - half * .1;
 			if (diamond) {
 				const keyOf = (s) => `N${list[0].id}|${s}`;
 				if (flowSide) {
@@ -2699,7 +2888,8 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 			}
 			if (!Number.isFinite(edgeX)) edgeX = 0;
 			const need = Math.max(12, route.mids.reduce((best, mid) => mid.kind === "label" ? Math.max(best, mid.bw / 2 + 2) : best, 0));
-			let x = edgeX + (side === "right" ? 14 : -14);
+			const margin = retry?.widenReturns ? Math.max(14, need) : 14;
+			let x = edgeX + (side === "right" ? margin : -margin);
 			for (let pass = 0; pass < 8; pass += 1) {
 				let moved = false;
 				for (const slot of backSlots) {
@@ -3361,6 +3551,14 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 						]);
 					};
 					let points = pathAt(loop.upper.pos, loop.lower.pos);
+					if (retry?.narrow && loop.item.loopPlans.length === 1 && shape.startsWith("flow:") && shapeGlyphBox(shape.slice(5), 1, 1, direction)) {
+						const mid = (loop.upper.pos + loop.lower.pos) / 2;
+						const span = (loop.lower.pos - loop.upper.pos) / 2;
+						if (span > 8) {
+							const half = Math.max(8, span * .75);
+							points = pathAt(mid - half, mid + half);
+						}
+					}
 					if (loop.item.loopPlans.length === 1) {
 						const near = routes.filter((route) => [route.srcEnd, route.tgtEnd].some((end) => end.item === loop.item && !end.isFrame));
 						const markers = near.flatMap((route) => edgeMarkerTris(route.le.edge, segmentsOf(route.points, [])));
@@ -3615,7 +3813,6 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 	const rankHeight = (r) => (rankItems.get(r) || []).reduce((best, item) => Math.max(best, item.bh), 0);
 	const rankReal = (r) => (rankItems.get(r) || []).some((item) => item.kind === "real");
 	const rankLabel = (r) => (rankItems.get(r) || []).some((item) => item.kind === "label");
-	const ER_STUB = 18;
 	const baseGap = (a, b) => {
 		if (model.type === "er" && (rankReal(a) || rankReal(b))) return rankReal(a) && rankReal(b) ? 60 : 38;
 		if (rankReal(a) && rankReal(b)) return 34;
@@ -3626,9 +3823,9 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 	const topExt = (cluster) => {
 		if (cluster === root) return 0;
 		if (isLR) return 12;
-		return cluster.titleBand;
+		return model.type === "er" && direction === "BT" ? 12 : cluster.titleBand;
 	};
-	const bottomExt = (cluster) => cluster === root ? 0 : 12;
+	const bottomExt = (cluster) => cluster === root ? 0 : model.type === "er" && direction === "BT" ? cluster.titleBand : 12;
 	for (const cluster of clusters.values()) {
 		const items = realItems.filter((item) => isDescendantOf(item.cluster, cluster));
 		if (!items.length) {
@@ -3653,7 +3850,9 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 	for (let r = 0; r < maxRank; r += 1) {
 		const topNeed = [...clusters.values()].filter((cluster) => cluster.topRank === r + 1).reduce((best, cluster) => Math.max(best, stackTop(cluster)), 0);
 		const bottomNeed = [...clusters.values()].filter((cluster) => cluster.bottomRank === r).reduce((best, cluster) => Math.max(best, stackBottom(cluster)), 0);
-		gapExtra.set(r, Math.max(topNeed, bottomNeed));
+		let sweep = 0;
+		if (model.type === "er") for (const a of rankItems.get(r) || []) for (const b of a.down) sweep = Math.max(sweep, Math.abs(anchorX(a) - anchorX(b)));
+		gapExtra.set(r, Math.max(topNeed, bottomNeed, Math.min(96, sweep / 5 - 32)));
 	}
 	const boundaryPairs = /* @__PURE__ */ new Map();
 	for (const le of layoutEdges) {
@@ -4036,11 +4235,17 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 				y
 			};
 		};
+		const [entrySide, exitSide] = {
+			TB: ["top", "bottom"],
+			BT: ["bottom", "top"],
+			LR: ["left", "right"],
+			RL: ["right", "left"]
+		}[direction];
 		const frameSide = (id, otherRank, adjacent, center) => {
 			const range = frameRankRanges.get(id);
 			if (!range) return endpointSide(center, adjacent);
-			if (otherRank < range.top) return isLR ? "left" : "top";
-			if (otherRank > range.bottom) return isLR ? "right" : "bottom";
+			if (otherRank < range.top) return entrySide;
+			if (otherRank > range.bottom) return exitSide;
 			return endpointSide(center, adjacent);
 		};
 		const portRequests = [];
@@ -4048,8 +4253,8 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 			if (!le.chain) continue;
 			const chainStart = le.chain[0];
 			const chainEnd = le.chain[le.chain.length - 1];
-			const lowFrame = le.reversed ? le.toFrame : le.fromFrame;
-			const highFrame = le.reversed ? le.fromFrame : le.toFrame;
+			const lowFrame = !chainStart.boundary && (le.reversed ? le.toFrame : le.fromFrame);
+			const highFrame = !chainEnd.boundary && (le.reversed ? le.fromFrame : le.toFrame);
 			const lowId = le.reversed ? le.edge.to : le.edge.from;
 			const highId = le.reversed ? le.edge.from : le.edge.to;
 			const lowRange = lowFrame ? frameRankRanges.get(lowId) : null;
@@ -4080,14 +4285,8 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 			const lowSide = lowFrame ? frameSide(lowId, chainEnd.rank, lowAdjacent0, lowCenter) : endpointSide(lowCenter, lowAdjacent0);
 			const highSide = highFrame ? frameSide(highId, chainStart.rank, highAdjacent0, highCenter) : endpointSide(highCenter, highAdjacent0);
 			const mids = rawMids.filter((item) => {
-				if (lowFrame) {
-					if ((lowSide === "top" || lowSide === "left") && item.rank >= lowRange.top) return false;
-					if ((lowSide === "bottom" || lowSide === "right") && item.rank <= lowRange.bottom) return false;
-				}
-				if (highFrame) {
-					if ((highSide === "top" || highSide === "left") && item.rank >= highRange.top) return false;
-					if ((highSide === "bottom" || highSide === "right") && item.rank <= highRange.bottom) return false;
-				}
+				if (lowFrame && (lowSide === entrySide ? item.rank >= lowRange.top : item.rank <= lowRange.bottom)) return false;
+				if (highFrame && (highSide === entrySide ? item.rank >= highRange.top : item.rank <= highRange.bottom)) return false;
 				return true;
 			});
 			le.filteredMids = mids;
@@ -4139,49 +4338,19 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 			if (!portGroups.has(key)) portGroups.set(key, []);
 			portGroups.get(key).push(request);
 		}
-		const PORT_SPACING = model.type === "er" ? 28 : 12;
-		const growth = /* @__PURE__ */ new Map();
-		for (const group of portGroups.values()) {
-			const first = group[0];
-			if (first.isFrame || group.length < 2) continue;
-			const item = first.item;
-			if (item.cluster && item.cluster !== root) continue;
-			const vertical = first.side === "left" || first.side === "right";
-			const current = vertical ? item.visualRect.h : item.visualRect.w;
-			const required = Math.max(current, (group.length - 1) * PORT_SPACING / .96);
-			const need = growth.get(item) || {
-				w: item.visualRect.w,
-				h: item.visualRect.h
-			};
-			if (vertical) need.h = Math.max(need.h, required);
-			else need.w = Math.max(need.w, required);
-			growth.set(item, need);
-		}
-		for (const [item, need] of growth) {
-			const rect = item.visualRect;
-			if (need.w <= rect.w + .1 && need.h <= rect.h + .1) continue;
-			const next = {
-				x: rect.x - (need.w - rect.w) / 2,
-				y: rect.y - (need.h - rect.h) / 2,
-				w: need.w,
-				h: need.h
-			};
-			if (!realItems.some((other) => other !== item && boxesOverlap(next, other.visualRect, 4))) item.visualRect = next;
-		}
-		for (const request of portRequests) {
-			if (request.isFrame) continue;
-			request.center = centerOfRect(request.item.visualRect);
-		}
 		for (const group of portGroups.values()) {
 			group.sort((a, b) => a.cross - b.cross || a.edgeSeq - b.edgeSeq || (a.role === "low" ? -1 : 1));
 			const count = group.length;
 			const first = group[0];
 			const sideLength = first.isFrame ? first.side === "top" || first.side === "bottom" ? first.rect.w : first.rect.h : first.side === "top" || first.side === "bottom" ? first.item.visualRect.w : first.item.visualRect.h;
 			const centerCross = first.side === "top" || first.side === "bottom" ? first.center.x : first.center.y;
-			const span = count === 1 ? 0 : Math.min(sideLength * .96, PORT_SPACING * (count - 1));
+			const span = count === 1 ? 0 : Math.min(sideLength * .96, ER_PORT_SPACING * (count - 1));
 			group.forEach((request, index) => {
 				const cross = count === 1 ? centerCross : centerCross - span / 2 + span * index / (count - 1);
-				request.port = request.isFrame ? framePort(request.rect, request.side, cross) : nodePort(request.item, request.side, cross);
+				if (request.item?.boundary) {
+					const side = request.side === entrySide ? exitSide : entrySide;
+					request.port = framePort(request.item.cluster.visualRect, side, cross);
+				} else request.port = request.isFrame ? framePort(request.rect, request.side, cross) : nodePort(request.item, request.side, cross);
 			});
 		}
 		const buildSegments = (points) => {
@@ -4190,29 +4359,16 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 				const p0 = points[i];
 				const p1 = points[i + 1];
 				if (Math.hypot(p1.x - p0.x, p1.y - p0.y) < .01) continue;
-				let c1;
-				let c2;
-				if (isLR) {
-					const mx = (p0.x + p1.x) / 2;
-					c1 = {
-						x: mx,
-						y: p0.y
-					};
-					c2 = {
-						x: mx,
-						y: p1.y
-					};
-				} else {
-					const my = (p0.y + p1.y) / 2;
-					c1 = {
-						x: p0.x,
-						y: my
-					};
-					c2 = {
-						x: p1.x,
-						y: my
-					};
-				}
+				const axis = isLR ? "x" : "y";
+				const delta = (p1[axis] - p0[axis]) / 6;
+				const c1 = {
+					...p0,
+					[axis]: p0[axis] + delta
+				};
+				const c2 = {
+					...p1,
+					[axis]: p1[axis] - delta
+				};
 				segments.push({
 					p0,
 					p1,
@@ -4222,10 +4378,14 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 			}
 			return segments;
 		};
-		const stubOf = (port, side) => ({
-			x: port.x + (side === "right" ? ER_STUB : side === "left" ? -18 : 0),
-			y: port.y + (side === "bottom" ? ER_STUB : side === "top" ? -18 : 0)
-		});
+		const stubOf = ({ port, side, item }) => {
+			const span = item ? isLR ? item.visualRect.w : item.visualRect.h : 0;
+			const len = ER_STUB + (item ? (rankHeight(item.rank) - span) / 2 : 0);
+			return {
+				x: port.x + (side === "right" ? len : side === "left" ? -len : 0),
+				y: port.y + (side === "bottom" ? len : side === "top" ? -len : 0)
+			};
+		};
 		const straight = (p0, p1) => ({
 			p0,
 			p1,
@@ -4240,119 +4400,89 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 		});
 		for (const le of layoutEdges) {
 			if (!le.chain || !le.lowReq) continue;
-			const mids = le.filteredMids.map((item) => ({
-				x: item.vx,
-				y: item.vy
-			}));
-			if (model.type === "er") {
-				const lowStub = stubOf(le.lowReq.port, le.lowReq.side);
-				const highStub = stubOf(le.highReq.port, le.highReq.side);
-				const segments = [
-					straight(le.lowReq.port, lowStub),
-					...buildSegments([
-						lowStub,
-						...mids,
-						highStub
-					]),
-					straight(highStub, le.highReq.port)
-				];
-				le.start = le.reversed ? le.highReq.port : le.lowReq.port;
-				le.end = le.reversed ? le.lowReq.port : le.highReq.port;
-				le.segments = le.reversed ? segments.reverse().map(({ p0, p1, c1, c2 }) => ({
-					p0: p1,
-					p1: p0,
-					c1: c2,
-					c2: c1
-				})) : segments;
-				continue;
-			}
-			const lowPoints = [
-				le.lowReq.port,
-				...mids,
-				le.highReq.port
+			const mids = le.filteredMids.flatMap((item) => {
+				const p = {
+					x: item.vx,
+					y: item.vy
+				};
+				if (!rankReal(item.rank)) return [p];
+				const axis = isLR ? "x" : "y";
+				const half = (rankHeight(item.rank) / 2 + ER_STUB) * (direction === "RL" || direction === "BT" ? -1 : 1);
+				return [{
+					...p,
+					[axis]: p[axis] - half
+				}, {
+					...p,
+					[axis]: p[axis] + half
+				}];
+			});
+			const lowStub = stubOf(le.lowReq);
+			const highStub = stubOf(le.highReq);
+			const segments = [
+				straight(le.lowReq.port, lowStub),
+				...buildSegments([
+					lowStub,
+					...mids,
+					highStub
+				]),
+				straight(highStub, le.highReq.port)
 			];
-			const points = le.reversed ? [...lowPoints].reverse() : lowPoints;
-			le.start = points[0];
-			le.end = points[points.length - 1];
-			le.segments = buildSegments(points);
+			le.start = le.reversed ? le.highReq.port : le.lowReq.port;
+			le.end = le.reversed ? le.lowReq.port : le.highReq.port;
+			le.segments = le.reversed ? segments.reverse().map(({ p0, p1, c1, c2 }) => ({
+				p0: p1,
+				p1: p0,
+				c1: c2,
+				c2: c1
+			})) : segments;
 		}
 		selfResults = [];
-		for (const item of realItems) {
-			if (!item.selfLoops.length) continue;
-			for (const edge of item.selfLoops) {
-				const rect = item.visualRect;
-				const cx = rect.x + rect.w / 2;
-				const cy = rect.y + rect.h / 2;
-				const labelWidth = edge.label ? maxWidthOf(wrapText(edge.label, 120, FONT.label, measure), FONT.label, measure) : 0;
-				const labelLines = edge.label ? wrapText(edge.label, 120, FONT.label, measure) : [];
-				const labelHeight = labelLines.length ? labelLines.length * 16 + 6 : 0;
-				const loop = direction === "LR" || direction === "RL" ? Math.max(16, labelLines.length ? (labelHeight + 12) / 1.5 : 16) : Math.max(16, labelLines.length ? (labelWidth + 22) / 1.5 : 16);
-				let start;
-				let end;
-				let segments;
-				let outer;
-				if (direction === "LR" || direction === "RL") {
-					const below = direction === "LR";
-					const side = below ? "bottom" : "top";
-					const ySide = below ? rect.y + rect.h : rect.y;
-					start = nodePort(item, side, cx - 8);
-					end = nodePort(item, side, cx + 8);
-					outer = below ? ySide + loop * .75 : ySide - loop * .75;
-					segments = [{
-						p0: start,
-						p1: end,
-						c1: {
-							x: cx - 8,
-							y: below ? ySide + loop : ySide - loop
-						},
-						c2: {
-							x: cx + 8,
-							y: below ? ySide + loop : ySide - loop
-						}
-					}];
-				} else {
-					const right = rect.x + rect.w;
-					start = nodePort(item, "right", cy - 8);
-					end = nodePort(item, "right", cy + 8);
-					outer = right + loop * .75;
-					segments = [{
-						p0: start,
-						p1: end,
-						c1: {
-							x: right + loop,
-							y: cy - 8
-						},
-						c2: {
-							x: right + loop,
-							y: cy + 8
-						}
-					}];
-				}
-				let labelRect = null;
-				if (labelLines.length) {
-					if (direction === "LR" || direction === "RL") labelRect = {
-						x: cx - (labelWidth + 10) / 2,
-						y: outer - labelHeight / 2,
-						w: labelWidth + 10,
-						h: labelHeight
-					};
-					else labelRect = {
-						x: outer - (labelWidth + 10) / 2,
-						y: cy - labelHeight / 2,
-						w: labelWidth + 10,
-						h: labelHeight
-					};
-				}
-				selfResults.push({
-					edge,
-					item,
-					start,
-					end,
-					segments,
-					labelRect,
-					labelLines
-				});
-			}
+		for (const item of realItems) for (const { edge, labelLines, labelW, labelH, extent, halfSpan } of item.loopPlans) {
+			const rect = item.visualRect;
+			const pos = (out, along) => isLR ? {
+				x: rect.x + rect.w / 2 + along,
+				y: direction === "RL" ? rect.y - out : rect.y + rect.h + out
+			} : {
+				x: rect.x + rect.w + out,
+				y: rect.y + rect.h / 2 + along
+			};
+			const start = pos(0, -halfSpan), end = pos(0, halfSpan);
+			const r = 6, k = r * .4477152502;
+			const a = pos(extent - r, -halfSpan), b = pos(extent, -halfSpan + r);
+			const c = pos(extent, halfSpan - r), d = pos(extent - r, halfSpan);
+			const segments = [
+				straight(start, a),
+				{
+					p0: a,
+					c1: pos(extent - k, -halfSpan),
+					c2: pos(extent, -halfSpan + k),
+					p1: b
+				},
+				straight(b, c),
+				{
+					p0: c,
+					c1: pos(extent, halfSpan - k),
+					c2: pos(extent - k, halfSpan),
+					p1: d
+				},
+				straight(d, end)
+			];
+			const { x, y } = pos(extent, 0), w = isLR ? labelH : labelW, h = isLR ? labelW : labelH;
+			const labelRect = labelLines.length ? {
+				x: x - w / 2,
+				y: y - h / 2,
+				w,
+				h
+			} : null;
+			selfResults.push({
+				edge,
+				item,
+				start,
+				end,
+				segments,
+				labelRect,
+				labelLines
+			});
 		}
 		const labelEdgeMap = /* @__PURE__ */ new Map();
 		for (const le of layoutEdges) {
@@ -4381,7 +4511,7 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 			for (const loop of selfResults) if (loop.labelRect && boxesOverlap(rect, loop.labelRect, 2)) return false;
 			for (const frame of visualFrames.values()) if (frame.titleRect && boxesOverlap(rect, frame.titleRect, 2)) return false;
 			for (const entry of allSegments) {
-				if (entry.le === ownLe || entry.loop) continue;
+				if (entry.le === ownLe) continue;
 				for (const segment of entry.segments) for (let step = 0; step <= 48; step += 1) {
 					const point = pointOnSegment(segment, step / 48);
 					if (point.x > rect.x + .5 && point.x < rect.x + rect.w - .5 && point.y > rect.y + .5 && point.y < rect.y + rect.h - .5) return false;
@@ -4495,10 +4625,11 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 	const minY = Math.min(...visualBoxes.map((box) => box.y));
 	const maxX = Math.max(...visualBoxes.map((box) => box.x + box.w));
 	const maxY = Math.max(...visualBoxes.map((box) => box.y + box.h));
-	const offsetX = MARGIN - minX;
-	const offsetY = MARGIN - minY;
-	const width = Math.ceil(maxX - minX + 32);
-	const height = Math.ceil(maxY - minY + 32);
+	const margin = MARGIN + (retry?.gutter || 0);
+	const offsetX = margin - minX;
+	const offsetY = margin - minY;
+	const width = Math.ceil(maxX - minX + margin * 2);
+	const height = Math.ceil(maxY - minY + margin * 2);
 	const movePoint = (point) => ({
 		x: point.x + offsetX,
 		y: point.y + offsetY
@@ -4563,7 +4694,7 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 		}));
 		if (loop.labelRect) loop.labelRect = moveRect(loop.labelRect);
 	}
-	const nodes = realItems.map((item) => {
+	const nodes = realItems.filter((item) => !item.boundary).map((item) => {
 		const text = labelBlock(item, item.visualRect);
 		return {
 			id: item.node.id,
@@ -4679,7 +4810,7 @@ function layoutCore(model, { measure = fallbackMeasure, lang, ctx, renderOptions
 		edges,
 		ranks: [...rankItems.entries()].sort((a, b) => a[0] - b[0]).map(([r, items]) => ({
 			rank: r,
-			items: items.map((item) => item.id)
+			items: items.filter((item) => !item.boundary).map((item) => item.id)
 		})),
 		warnings,
 		model

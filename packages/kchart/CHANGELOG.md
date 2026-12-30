@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.4
+
+### Fixed
+
+- **Graph routing:** Retry congested routes on small diagrams to separate parallel edges and arrowheads, keep return labels off other lines, and prevent unrelated nodes from appearing inside flowchart and state frames. Prefer alternatives with fewer crossings and bends when they resolve the same conflicts.
+- **Labels and self-loops:** Keep class and requirement labels clear of adjacent paths. Give fixed-size symbols more caption positions and keep ordinary edges clear of their self-loop legs.
+- **ER diagrams:** Give recursive relationships separate ports, labels and cardinality markers. Reserve space for long links across intermediate rows, use the correct frame side in reversed directions, and retain relationships between a frame and its own entities.
+
 ## 0.5.3
 
 ### Fixed

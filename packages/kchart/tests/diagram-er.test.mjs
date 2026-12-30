@@ -70,6 +70,56 @@ test('ER attaches marker references to the correct entity outlines, including se
   assert.match(svg, /<path[^>]*marker-start="url\(#test-er-card-zero-many\)"[^>]*marker-end="url\(#test-er-card-exactly-one\)"/);
 });
 
+test('multiple ER self relations have separate cardinalities and labelled tracks in every direction', () => {
+  for (const dir of ['TB', 'BT', 'LR', 'RL']) {
+    const body = 'EMPLOYEE ||--o{ EMPLOYEE : supervises\nEMPLOYEE }o..|| EMPLOYEE : mentors\nEMPLOYEE |o--|| EMPLOYEE : replaces';
+    const { model, errors } = parseEr(body, { header: `erDiagram ${dir}` });
+    assert.deepEqual(errors, []);
+    const { edges, nodes: [box] } = implementations.erDiagram.layout(model, { width: 800, ctx: createContext() });
+    assert.equal(edges.length, 3);
+    const lateral = dir === 'LR' || dir === 'RL';
+    const axis = lateral ? 'x' : 'y';
+    const ports = edges.flatMap(e => [e.start[axis], e.end[axis]]).sort((a, b) => a - b);
+    for (let i = 1; i < ports.length; i++) assert.ok(ports[i] - ports[i - 1] >= 16, `${dir}: ${ports}`);
+    for (const [i, edge] of edges.entries()) {
+      assert.deepEqual([edge.startCard, edge.endCard], [model.edges[i].startCard, model.edges[i].endCard]);
+      for (const p of [edge.start, edge.end]) {
+        assert.ok(p.x >= box.x && p.x <= box.x + box.w && p.y >= box.y && p.y <= box.y + box.h);
+        assert.ok(lateral ? p.y === box.y || p.y === box.y + box.h : p.x === box.x + box.w);
+      }
+      for (const stem of [edge.segments[0], edge.segments.at(-1)]) {
+        const { p0, p1 } = stem;
+        assert.equal(p0[axis], p1[axis]);
+        assert.ok(Math.hypot(p1.x - p0.x, p1.y - p0.y) >= 16);
+      }
+      const r = edge.labelRect, cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+      assert.ok(lateral ? (dir === 'RL' ? box.y - r.y - r.h : r.y - box.y - box.h) >= 16 : r.x - box.x - box.w >= 16);
+      assert.ok(edge.segments.some(({ p0, p1 }) => Math.abs(p0.x + p1.x - 2 * cx) < .01 && Math.abs(p0.y + p1.y - 2 * cy) < .01));
+    }
+    const { scene, svg } = api.diagram(`erDiagram\ndirection ${dir}\n${body}`, { width: 360 });
+    assert.ok(svg);
+    assert.deepEqual(checkScene(scene), [], dir);
+  }
+});
+
+// N0→N4 must not turn through either of the intermediate cards N1 and N3.
+test('long ER links keep their lane across intermediate ranks', () => {
+  const source = `erDiagram
+direction RL
+N0 ||--o{ N1 : has
+N0 ||--o{ N2 : has
+N1 ||--o{ N3 : has
+N3 ||--o{ N4 : has
+N3 ||--o{ N5 : has
+N1 ||--o{ N6 : has
+N0 ||--o{ N4 : has
+N5 ||--o{ N2 : "x"
+N5 ||--o{ N6 : has`;
+  const { scene, svg } = api.diagram(source, { width: 240, compact: true, lang: 'en' });
+  assert.equal(svg.match(/marker-end=/g).length, 9);
+  assert.deepEqual(checkScene(scene), []);
+});
+
 // 意图：别名不改实体身份，孤立和引号实体仍可渲染，带空格的字段、键和注释不会丢失。
 test('ER renders lone and quoted entities, aliases and visible annotated rows', () => {
   const source = 'erDiagram\nLONE\np[Person]\n"Customer Account" { `array type`? *name pk, FK "Visible comment }" %% trailing\nstring(99) last\n}\np 1 to many "Customer Account" : holds';
@@ -103,6 +153,49 @@ test('ER never splits attribute words, even when the table must scroll', () => {
     assert.deepEqual(cell('attribute-comment'), [commentWord, 'manual verification']);
     assert.deepEqual(checkScene(scene), []);
     if (width === 360) assert.ok(scene.width > width);
+  }
+});
+
+test('ER frame ports follow the visual direction, including reversed and nested links', () => {
+  for (const dir of ['TB', 'BT', 'LR', 'RL']) {
+    const body = 'subgraph G\nsubgraph H\nA ||--o{ B : x\nB }o..|| B : y\nend\nend\nG ||--o{ C : foo';
+    const { model, errors } = parseEr(body, { header: `erDiagram ${dir}` });
+    assert.deepEqual(errors, []);
+    const graph = implementations.erDiagram.layout(model, { width: 480, ctx: createContext() });
+    const g = graph.frames.find(f => f.id === 'G');
+    const edge = graph.edges.find(e => e.from === 'G' && e.to === 'C');
+    const axis = ['LR', 'RL'].includes(dir) ? 'x' : 'y';
+    const side = { TB: g.y + g.h, BT: g.y, LR: g.x + g.w, RL: g.x }[dir];
+    assert.ok(Math.abs(edge.start[axis] - side) < .01, dir);
+    assert.deepEqual([edge.startCard, edge.endCard], ['exactly-one', 'zero-many']);
+    const { scene } = api.diagram(`erDiagram ${dir}\n${body}`, { width: 480 });
+    assert.deepEqual(checkScene(scene), [], dir);
+  }
+});
+
+test('ER frame-to-member relations retain labels and cardinalities without drawing extra entities', () => {
+  for (const dir of ['TB', 'BT', 'LR', 'RL']) {
+    const body = 'subgraph G\nA\nend\nG ||--o{ A : owns\nA }o..|| G : inside\nG ||--o{ C : outside';
+    const { model, errors } = parseEr(body, { header: `erDiagram ${dir}` });
+    assert.deepEqual(errors, []);
+    const graph = implementations.erDiagram.layout(model, { width: 480, ctx: createContext() });
+    assert.deepEqual(graph.nodes.map(n => n.id), ['A', 'C']);
+    assert.deepEqual(graph.edges.map(e => [e.from, e.to, e.startCard, e.endCard, e.label]), [
+      ['G', 'A', 'exactly-one', 'zero-many', 'owns'], ['A', 'G', 'zero-many', 'exactly-one', 'inside'],
+      ['G', 'C', 'exactly-one', 'zero-many', 'outside'],
+    ]);
+    assert.equal(graph.labels.length, 3);
+    const g = graph.frames[0], c = graph.nodes[1];
+    // The internal port must not consume the outside entity's rank.
+    assert.ok({ TB: g.y + g.h < c.y, BT: c.y + c.h < g.y, LR: g.x + g.w < c.x, RL: c.x + c.w < g.x }[dir]);
+    for (const e of graph.edges) {
+      const p = e.fromFrame ? e.start : e.end;
+      assert.ok([p.x - g.x, p.y - g.y, p.x - g.x - g.w, p.y - g.y - g.h].some(d => Math.abs(d) < .01));
+      assert.ok(e.labelRect);
+    }
+    const { scene, svg } = api.diagram(`erDiagram ${dir}\n${body}`, { width: 480 });
+    assert.equal(svg.match(/marker-end=/g)?.length, 3);
+    assert.deepEqual(checkScene(scene), [], dir);
   }
 });
 

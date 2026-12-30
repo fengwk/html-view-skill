@@ -11,6 +11,7 @@ var graph_route_exports = /* @__PURE__ */ __exportAll({
 	indexSegs: () => indexSegs,
 	placeGraphLabels: () => placeGraphLabels,
 	repairRoutes: () => repairRoutes,
+	routeConflicts: () => routeConflicts,
 	segCrossesCount: () => segCrossesCount,
 	segShares: () => segShares,
 	triOverlap: () => triOverlap
@@ -1086,7 +1087,7 @@ function borders({ x, y, w, h }) {
 		straight(d, a)
 	];
 }
-function repairRoutes(geometry, redirects = /* @__PURE__ */ new Map(), { board = false, provisional = false, moved, forkTargets } = {}) {
+function repairRoutes(geometry, redirects = /* @__PURE__ */ new Map(), { board = false, provisional = false, moved, forkTargets, retry } = {}) {
 	const nodes = new Map(geometry.nodes.map((node) => [node.id, node]));
 	const frames = new Map(geometry.frames.map((frame) => [frame.id, {
 		...frame,
@@ -1122,6 +1123,25 @@ function repairRoutes(geometry, redirects = /* @__PURE__ */ new Map(), { board =
 	}[direction];
 	const lateral = faces && (vertical(faces[0]) ? "x" : "y");
 	const loopAreas = lateral && geometry.type !== "er" ? fixedLoops.filter((e) => endpoint(e.from)).map((e) => loopArea(e, endpoint(e.from), lateral)) : [];
+	if (retry?.loops) for (const e of fixedLoops) {
+		const owner = endpoint(e.from);
+		if (!owner) continue;
+		for (const { x, y } of [e.start, e.end]) {
+			const w = owner.x + owner.w - x, h = owner.y + owner.h - y;
+			if (lateral === "x" && w > 0) loopAreas.push({
+				x,
+				y: y - .5,
+				w,
+				h: 1
+			});
+			if (lateral === "y" && h > 0) loopAreas.push({
+				x: x - .5,
+				y,
+				w: 1,
+				h
+			});
+		}
+	}
 	const straighten = !board && geometry.model?.variant !== "agentflow" && (geometry.type === "flowchart" || geometry.type === "state");
 	const isFlowchart = !board && geometry.type === "flowchart" && !geometry.model?.nodes.some((node) => node.block);
 	const projectForward = straighten && !geometry.model?.edges.some((edge) => edge.fromFrame || edge.toFrame);
@@ -1133,7 +1153,7 @@ function repairRoutes(geometry, redirects = /* @__PURE__ */ new Map(), { board =
 		const r = edge.labelRect;
 		if (!r || !edge.segments?.length) return true;
 		const fitsCanvas = (b) => b.x >= 0 && b.y >= 0 && b.x + b.w <= geometry.width && b.y + b.h <= geometry.height;
-		const clearBox = (b) => fitsCanvas(b) && !rawNodes.some((n) => overlaps(b, n)) && !rawTitles.some((t) => overlaps(b, t)) && !markerBoxes.some((m) => overlaps(b, m)) && !otherLabels.some((l) => overlaps(b, l)) && !segBoxHits(occIdx, b);
+		const clearBox = (b) => fitsCanvas(b) && !rawNodes.some((n) => overlaps(b, n)) && !rawTitles.some((t) => overlaps(b, t)) && !markerBoxes.some((m) => overlaps(b, m)) && !otherLabels.some((l) => overlaps(b, l)) && !segBoxHits(occIdx, retry?.labels ? expand(b, 2) : b);
 		if (pointOnEdgeCurves({
 			x: r.x + r.w / 2,
 			y: r.y + r.h / 2
@@ -1166,7 +1186,10 @@ function repairRoutes(geometry, redirects = /* @__PURE__ */ new Map(), { board =
 		const { from, to } = redirects.get(edge.id);
 		return Math.abs(coordinate(endpoint(from) ?? edge.start) - coordinate(endpoint(to) ?? edge.end));
 	};
-	const ordered = [...geometry.edges].sort((a, b) => Number(!!back(a)) - Number(!!back(b)) || (projectForward ? Number(pending.has(a.id)) - Number(pending.has(b.id)) || (pending.has(a.id) && pending.has(b.id) ? span(a) - span(b) : 0) : 0));
+	const ordered = [...geometry.edges];
+	if (retry?.reverse) ordered.reverse();
+	if (retry?.longest) ordered.sort((a, b) => distance(b.start, b.end) - distance(a.start, a.end));
+	ordered.sort((a, b) => Number(!!back(a)) - Number(!!back(b)) || (projectForward ? Number(pending.has(a.id)) - Number(pending.has(b.id)) || (pending.has(a.id) && pending.has(b.id) ? span(a) - span(b) : 0) : 0));
 	const frameSides = [...frames.values()].flatMap(borders);
 	const frameIdxShared = indexSegs(frameSides);
 	const nodeBorders = new Map([...nodes.values()].map((node) => [node.id, borders(node)]));
@@ -1210,7 +1233,7 @@ function repairRoutes(geometry, redirects = /* @__PURE__ */ new Map(), { board =
 			const borderAvoid = checkBorders ? [...borders(from), ...borders(to)] : [];
 			borderHit = Boolean(borderAvoid.length && edge.segments.some((seg) => borderAvoid.some((other) => sharesRun(seg.p0, seg.p1, other.p0, other.p1, COLLINEAR_GAP, 4))));
 			collinear = edge.segments.some((seg) => settled.some((other) => sharesRun(seg.p0, seg.p1, other.p0, other.p1, COLLINEAR_GAP, 4)));
-			nearParallel = !borderHit && !collinear && isFlowchart && !isBack && !fromAncestors.has(to.id) && !toAncestors.has(from.id) && edge.segments.some((seg) => settled.some((other) => sharesRun(seg.p0, seg.p1, other.p0, other.p1, EDGE_CLEAR, 8)));
+			nearParallel = !borderHit && !collinear && (isFlowchart || retry?.tracks) && !isBack && !fromAncestors.has(to.id) && !toAncestors.has(from.id) && edge.segments.some((seg) => settled.some((other) => sharesRun(seg.p0, seg.p1, other.p0, other.p1, EDGE_CLEAR, 8)));
 			collision = borderHit || collinear || nearParallel;
 		}
 		const overlap = collinear || nearParallel;
@@ -1226,7 +1249,7 @@ function repairRoutes(geometry, redirects = /* @__PURE__ */ new Map(), { board =
 			collision = true;
 		}
 		let preOccAll = null, preOccIdx = null;
-		if (!collision && (isFlowchart || geometry.type === "state") && edge.labelRect && !edge.fromFrame && !edge.toFrame) {
+		if (!collision && (isFlowchart || geometry.type === "state" || retry?.labels) && edge.labelRect && !edge.fromFrame && !edge.toFrame) {
 			preOccAll = occupied ?? occupiedOf();
 			preOccIdx = indexSegs(preOccAll);
 			const allMarkers = geometry.edges.flatMap((e) => e.style === "invisible" || pending.has(e.id) ? [] : markerBoxesOf(e, e.segments));
@@ -1378,7 +1401,10 @@ function repairRoutes(geometry, redirects = /* @__PURE__ */ new Map(), { board =
 					...baseForward,
 					maxBends: void 0,
 					cappedDetour: true
-				}) || (collinear || borderHit || arrowClash) && (forwardRuns.length && route(forwardRuns, void 0, strictGuard) || route([], void 0, strictGuard) || borderHit && route([], void 0, markerOnlyGuard) || borderHit && route([], void 0, null));
+				}) || retry?.tracks && nearParallel && route([], {
+					...baseForward,
+					strictClear: true
+				}) || (collinear || borderHit || arrowClash || retry?.tracks) && (forwardRuns.length && route(forwardRuns, void 0, strictGuard) || route([], void 0, strictGuard) || borderHit && route([], void 0, markerOnlyGuard) || borderHit && route([], void 0, null));
 			}
 			if (labelBlocked || arrowClash || loopHit) return baseForward && (route(forwardRuns, {
 				...baseForward,
@@ -1432,13 +1458,9 @@ function repairRoutes(geometry, redirects = /* @__PURE__ */ new Map(), { board =
 	if (!board && anyRepaired) refreshJumps(geometry);
 	return geometry;
 }
-function refreshJumps(geometry) {
-	const HOP_R = 5, KAPPA = .5522847498;
-	const dir = geometry.direction || "TB";
-	const horizJumps = dir === "TB" || dir === "BT";
-	const archSign = dir === "BT" || dir === "RL" ? 1 : -1;
-	const isStraightAxis = (seg) => seg.kind !== "corner" && seg.kind !== "jump" && (Math.abs(seg.p0.x - seg.p1.x) < .01 || Math.abs(seg.p0.y - seg.p1.y) < .01) && distance(seg.p0, seg.p1) > .01;
-	for (const edge of geometry.edges) {
+var isStraightAxis = (seg) => seg.kind !== "corner" && seg.kind !== "jump" && (Math.abs(seg.p0.x - seg.p1.x) < .01 || Math.abs(seg.p0.y - seg.p1.y) < .01) && distance(seg.p0, seg.p1) > .01;
+function stripJumps(edges) {
+	for (const edge of edges) {
 		if (edge.style === "invisible" || !edge.segments?.length) continue;
 		if (!edge.segments.some((s) => s.kind === "jump")) continue;
 		const clean = [];
@@ -1460,6 +1482,13 @@ function refreshJumps(geometry) {
 		}
 		edge.segments = clean;
 	}
+}
+function refreshJumps(geometry) {
+	const HOP_R = 5, KAPPA = .5522847498;
+	const dir = geometry.direction || "TB";
+	const horizJumps = dir === "TB" || dir === "BT";
+	const archSign = dir === "BT" || dir === "RL" ? 1 : -1;
+	stripJumps(geometry.edges);
 	const runs = [], allEnds = [];
 	for (const edge of geometry.edges) {
 		if (edge.style === "invisible" || !edge.segments?.length) continue;
@@ -1566,6 +1595,61 @@ function refreshJumps(geometry) {
 		}
 		if (touched) edge.segments = out;
 	}
+}
+function routeConflicts({ edges, nodes, frames }) {
+	const paths = edges.filter((e) => e.style !== "invisible").map((e) => ({ ...e }));
+	stripJumps(paths);
+	const markers = paths.flatMap((e) => edgeMarkerTris(e, e.segments));
+	const boxes = paths.flatMap((e) => markerBoxesOf(e, e.segments));
+	let arrows = 0, labels = 0, tracks = 0, loops = 0, crossings = 0, foreign = 0, through = 0;
+	const fans = /* @__PURE__ */ new Set();
+	if (frames.length) {
+		const parents = new Map(frames.map((f) => [f.id, f.parent]));
+		for (const n of nodes) {
+			const own = /* @__PURE__ */ new Set();
+			for (let id = n.parent; id && !own.has(id); id = parents.get(id)) own.add(id);
+			for (const f of frames) if (n.id !== f.id && !own.has(f.id) && overlaps(expand(n, -.5), f)) foreign++;
+		}
+	}
+	for (let i = 0; i < markers.length; i++) for (let j = 0; j < i; j++) if (triOverlap(markers[i], markers[j])) arrows++;
+	for (let i = 0; i < paths.length; i++) {
+		const a = paths[i];
+		if (nodes.some((n) => n.id !== a.from && n.id !== a.to && a.segments.some((s) => hits(s.p0, s.p1, n)))) through++;
+		if (a.labelRect) {
+			const box = a.labelRect;
+			if (nodes.some((n) => overlaps(box, n)) || boxes.some((b) => overlaps(box, b)) || paths.some((b) => b !== a && (b.labelRect && overlaps(box, b.labelRect) || b.segments.some((s) => hits(s.p0, s.p1, box))))) labels++;
+		}
+		for (let j = 0; j < i; j++) {
+			const b = paths[j];
+			let close = false;
+			for (const s of a.segments) for (const t of b.segments) {
+				if (crosses(s, t)) {
+					crossings++;
+					if (a.self !== b.self) loops++;
+				}
+				if (close || !(sharesRun(s.p0, s.p1, t.p0, t.p1, EDGE_CLEAR, 8) || sharesRun(s.p0, s.p1, t.p0, t.p1, COLLINEAR_GAP, 4))) continue;
+				if (Math.min(distance(s.p0, s.p1), distance(t.p0, t.p1)) <= 26) {
+					if (a.from === b.from && s === a.segments[0] && t === b.segments[0] && distance(s.p0, t.p0) <= EDGE_CLEAR) continue;
+					if (a.to === b.to && s === a.segments.at(-1) && t === b.segments.at(-1) && distance(s.p1, t.p1) <= EDGE_CLEAR) continue;
+				}
+				close = true;
+			}
+			if (close) {
+				tracks++;
+				if (a.from === b.from) fans.add(a.from);
+			}
+		}
+	}
+	return {
+		arrows,
+		labels,
+		tracks,
+		loops,
+		fans,
+		through,
+		foreign,
+		crossings
+	};
 }
 function placeGraphLabels(geometry, measure) {
 	const { nodes, frames, edges, width, height } = geometry;
@@ -1767,10 +1851,33 @@ function placeGraphLabels(geometry, measure) {
 			});
 		}
 		const blocked = (box) => !fits(box) || paths.some((path) => pathHits(path, expand(box, 2))) || nodes.some((other) => other !== n && overlaps(box, other)) || allMarkers.some((mb) => overlaps(box, mb)) || edges.some((e) => e.labelRect && overlaps(box, e.labelRect));
-		const chosen = candidates.find((c) => !blocked(c.rect)) ?? candidates[0];
+		let chosen = candidates.find((c) => !blocked(c.rect));
+		if (!chosen) for (const dy of [
+			-6,
+			6,
+			-12,
+			12,
+			-18,
+			18,
+			-24,
+			24
+		]) {
+			const slot = candidates.slice(0, 2).find((c) => !blocked({
+				...c.rect,
+				y: midY + dy
+			}));
+			if (slot) {
+				chosen = {
+					...slot,
+					y: midY + dy
+				};
+				break;
+			}
+		}
+		chosen ??= candidates[0];
 		n.glyphLabelLeft = chosen.left;
 		n.glyphLabelPos = chosen.pos;
 		n.glyphLabelY = chosen.y ?? null;
 	}
 }
-export { PORT_CLEAR, STRAIGHTEN_GAP, TRACK_CLEAR, TRACK_GAP, crosses, edgeMarkerTris, graph_route_exports, indexSegs, placeGraphLabels, repairRoutes, segCrossesCount, segShares, triOverlap };
+export { PORT_CLEAR, STRAIGHTEN_GAP, TRACK_CLEAR, TRACK_GAP, crosses, edgeMarkerTris, graph_route_exports, indexSegs, placeGraphLabels, repairRoutes, routeConflicts, segCrossesCount, segShares, triOverlap };
